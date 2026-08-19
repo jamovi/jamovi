@@ -584,6 +584,16 @@ try {
             }
         }
 
+        let docsDir = path.join(defDir, 'docs');
+
+        if (utils.exists(docsDir)) {
+            let docsOutDir = path.join(modDir, 'docs');
+            fs.emptyDirSync(docsOutDir);
+            fs.copySync(docsDir, docsOutDir);
+            for (let relPath of walkSync(docsDir, { directories: false }))
+                console.log('copied: ' + path.join('docs', relPath).replace(/\\/g, '/'));
+        }
+
         if (packageInfo.menuIcons) {
             if (typeof packageInfo.menuIcons !== 'object' || Array.isArray(packageInfo.menuIcons))
                 throw 'menuIcons must be a mapping of menu group to icon path';
