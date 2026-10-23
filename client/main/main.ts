@@ -739,6 +739,14 @@ ready(async() => {
     variablesTable.id = 'variablelist';
     $mainTable.append(variablesTable);
 
+    shortcuts.register('Ctrl+Shift+KeyF', () => { // navigate to the search of the view showing
+        optionspanel.hideOptions();
+        if (mainTableMode === 'variables')
+            variablesTable.focusSearch();
+        else
+            mainTable.focusSearch();
+    }, _('Search the data or the variables'));
+
     backstageModel.on('change:activated', function(event) {
         if ('activated' in event.changed) {
             mainTable.setActive( ! event.changed.activated);

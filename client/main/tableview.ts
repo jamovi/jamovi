@@ -10,11 +10,13 @@ import keyboardJS from 'keyboardjs';
 import Notify, { NotifyData } from './notification';
 import ContextMenu from './contextmenu';
 import Statusbar from './statusbar/statusbar';
-import interactionManager from '../common/interactionmanager';
+import interactionManager, { keyTips } from '../common/interactionmanager';
 import { h } from '../common/htmlelementcreator';
 
 import { s6e, contextMenuListener } from '../common/utils';
-import DataSetViewModel, { Column, ColumnActiveChangedEvent, ColumnEvent, ColumnType, DataType, MeasureType, Viewport } from './dataset';
+import dropdown, { type DropdownContent } from './vareditor/dropdown';
+import VariableList from './vareditor/variablelist';
+import DataSetViewModel, { Column, ColumnActiveChangedEvent, ColumnEvent, ColumnType, DataType, MeasureType, SearchTerm, SortKey, Viewport } from './dataset';
 import Selection, { IAreaSelection, ISelection } from './selection';
 import ViewController, { DataSetView } from './viewcontroller';
 import Settings from './settings';
@@ -65,6 +67,28 @@ class TableView extends HTMLElement implements DataSetView {
     };
 
     model: DataSetViewModel;
+    $sortBar: HTMLElement;
+    $sortItems: HTMLElement;
+    $searchInput: HTMLInputElement;
+    $searchWhole: HTMLElement;
+    $searchClear: HTMLElement;
+    _sortList: VariableList;
+    $searchCount: HTMLElement;
+    _filterRowAnimation: Animation[] | null = null;
+    $columnSearchButton: HTMLElement;
+    $filterRow: HTMLElement;
+    _filterRowHeight = 28;  // taller than a data row, so the boxes are comfortable to type in
+    _filtersShown = false;  // a box under each column header, for a term per column
+    _terms = new Map<number, string>();  // column id to its term, as typed
+    _termsWhole = new Set<number>();  // the column ids whose term matches the whole cell
+    _picks = new Map<number, { labels: Set<string>, missing: boolean }>();  // level columns with something unticked: what's ticked
+    _searchRequest: number;
+    _searchOpen = false;
+    _searchWhole = false;
+    _setSearchMode!: (whole: boolean) => void;
+    _searchTimer: ReturnType<typeof setTimeout>;
+    _sortBarMoved: number;
+    _sortBarAnimation: Animation;
     _loaded: boolean;
     _isDragging: boolean;
     _clickCoords: { rowNo: number, colNo: number };
@@ -167,12 +191,15 @@ class TableView extends HTMLElement implements DataSetView {
         this.model.on('change:addedRowCount', event => this.statusbar.updateInfoLabel('addedRows', this.model.attributes.addedRowCount));
         this.model.on('change:rowCountExFiltered', event => this.statusbar.updateInfoLabel('filteredRows',  this.model.attributes.rowCount - this.model.attributes.rowCountExFiltered));
         this.model.on('change:filtersVisible', event => this._updateEyeButton());
+        this.model.on('change:sortKeys', event => this._updateSortIndicators());
+        this.model.on('change:sortStale', event => this._updateSortBar());
 
         this.classList.add('jmv-tableview');
         this.setAttribute('role', 'grid');
         this.setAttribute('aria-multiselectable', 'true');
 
         this.append(
+            h('div', { class: 'jmv-sort-bar', role: 'toolbar', 'aria-label': _('Sort') }),
             h('div', { class: 'jmv-table-header', role: 'row' },
                 h('div', { class: 'jmv-column-header place-holder', style: 'width: 110%' }, '\u00a0'),
                 h('div', { class: 'jmv-table-header-background' }),
@@ -223,6 +250,10 @@ class TableView extends HTMLElement implements DataSetView {
 
         this.$container = this.querySelector('.jmv-table-container');
         this.$header    = this.querySelector('.jmv-table-header');
+        this.$filterRow = h('div', { class: 'jmv-filter-row', role: 'row', 'aria-label': _('Column search') });
+        this.$header.append(this.$filterRow);
+        this.$sortBar   = this.querySelector('.jmv-sort-bar');
+        this._createSearch();
         this.$body      = this.$container.querySelector('.jmv-table-body');
         this.$rhColumn  = this.$body.querySelector('.jmv-column-row-header');
 
@@ -256,7 +287,7 @@ class TableView extends HTMLElement implements DataSetView {
         // the bottom
         this._rowHeight = this.$header.offsetHeight - 1;
 
-        this.style.gridTemplateRows = `${ this._rowHeight }px 1fr 22px`;
+        this.style.gridTemplateRows = `auto ${ this._rowHeight }px 1fr 22px`;
 
         this.$header.style.height = `${this._rowHeight}px`;
 
@@ -382,7 +413,7 @@ class TableView extends HTMLElement implements DataSetView {
         // the bottom
         this._rowHeight = this.$header.offsetHeight - 1;
 
-        this.style.gridTemplateRows = `${ this._rowHeight }px 1fr 22px`;
+        this.style.gridTemplateRows = `auto ${ this._rowHeight }px 1fr 22px`;
 
         this.$header.style.height = `${this._rowHeight}px`;
 
@@ -520,6 +551,491 @@ class TableView extends HTMLElement implements DataSetView {
         this.statusbar.updateInfoLabel('filteredRows', this.model.attributes.rowCount - this.model.attributes.rowCountExFiltered);
         this._updateFilterInfo();
         this._updateEyeButton();
+        this._updateSortIndicators();
+    }
+
+    _updateHeaderSort($header: HTMLElement) {
+        let sortKeys = this.model.attributes.sortKeys;
+        let columnId = parseInt($header.dataset.id);
+        let index = sortKeys.findIndex(key => key.columnId === columnId);
+        let $sort = $header.querySelector('.jmv-column-header-sort');
+        let $label = $header.querySelector('.jmv-column-header-label');
+
+        if (index === -1) {
+            delete $header.dataset.sort;
+            $sort.removeAttribute('data-priority');
+            $label.setAttribute('aria-sort', 'none');
+        }
+        else {
+            let direction = sortKeys[index].descending ? 'descending' : 'ascending';
+            $header.dataset.sort = direction;
+            if (sortKeys.length > 1)
+                $sort.setAttribute('data-priority', String(index + 1));
+            else
+                $sort.removeAttribute('data-priority');
+            $label.setAttribute('aria-sort', direction);
+        }
+    }
+
+    _updateSortIndicators() {
+        for (let $header of this.$headers)
+            this._updateHeaderSort($header);
+
+        this._updateSortBar();
+    }
+
+    _createSortChip(key: SortKey, index: number, name: string) {
+        // the arrow is drawn (see the CSS), so it sits centred whatever the font
+        let $flip = h('button', {
+            class: 'jmv-sort-chip-flip',
+            'data-direction': key.descending ? 'descending' : 'ascending',
+            title: _('Change direction'),
+            'aria-label': key.descending ? _('Sorted descending, change to ascending') : _('Sorted ascending, change to descending'),
+        });
+        // the × is drawn, like the search fields' clear, so it sits centred
+        let $remove = h('button', { class: 'jmv-sort-chip-remove jmv-search-field-clear', title: _('Remove from sort'), 'aria-label': _('Remove {0} from sort', [ name ]) });
+        let $chip = h('div', { class: 'jmv-sort-chip', draggable: 'true' }, h('span', { class: 'jmv-sort-chip-name' }, name), $flip, $remove);
+
+        $flip.addEventListener('click', () => this.controller.sortColumn(key.columnId));
+        $remove.addEventListener('click', () => this.controller.removeSort(key.columnId));
+
+        // a type of its own, so text dragged from elsewhere isn't taken for a chip
+        const CHIP_TYPE = 'application/x-jmv-sort-chip';
+        $chip.addEventListener('dragstart', (event: DragEvent) => event.dataTransfer.setData(CHIP_TYPE, String(index)));
+        $chip.addEventListener('dragover', (event: DragEvent) => {
+            if ( ! event.dataTransfer.types.includes(CHIP_TYPE))
+                return;
+            event.preventDefault();
+            $chip.classList.add('drag-over');
+        });
+        $chip.addEventListener('dragleave', () => $chip.classList.remove('drag-over'));
+        $chip.addEventListener('drop', (event: DragEvent) => {
+            $chip.classList.remove('drag-over');
+            let from = parseInt(event.dataTransfer.getData(CHIP_TYPE));
+            if ( ! Number.isInteger(from))
+                return;
+            event.preventDefault();
+            this.controller.moveSort(from, index);
+        });
+
+        return $chip;
+    }
+
+    _createSearch() {
+        this.$searchInput = h('input', { class: 'jmv-sort-bar-search-input jmv-search-field-input', 'aria-label': _('Search the data'), spellcheck: 'false', autocomplete: 'off' }) as HTMLInputElement;
+        let mode = this._createMatchMode(false, (whole) => {
+            this._searchWhole = whole;
+            this._applySearch();
+            this.$searchInput.focus();
+        });
+        this.$searchWhole = mode.$mode;
+        this._setSearchMode = mode.set;
+        this.$searchClear = h('button', { class: 'jmv-sort-bar-search-clear jmv-search-field-clear', title: _('Clear the search'), 'aria-label': _('Clear the search') });
+        this.$searchCount = h('span', { class: 'jmv-sort-bar-search-count jmv-search-count', 'aria-live': 'polite' });
+        this.$sortItems = h('div', { class: 'jmv-sort-bar-sort' });
+
+        this._sortList = new VariableList();
+        this._sortList.addEventListener('selected-variable', (event: CustomEvent<{ id: number }>) => {
+            dropdown.hide();
+            this.controller.sortColumn(event.detail.id);
+        });
+
+        let $search = h('div', { class: 'jmv-sort-bar-search jmv-search-field' },
+            this.$searchWhole, this.$searchInput, this.$searchClear);
+        $search.addEventListener('click', () => this.$searchInput.focus());
+        this.$columnSearchButton = h('button', { class: 'jmv-column-search-button', title: _('Search each column separately'), 'aria-label': _('Column search'), 'aria-pressed': 'false' },
+            h('span', { class: 'jmv-column-search-icon', 'aria-hidden': 'true' }),
+            h('span', { class: 'jmv-column-search-badge' }));
+        this.$columnSearchButton.addEventListener('click', () => this._setFiltersShown( ! this._filtersShown));
+        this.$sortBar.append($search, this.$columnSearchButton, this.$searchCount, this.$sortItems);
+        // Alt, then K: the search, while the bar is open (the variables view's has the same key)
+        keyTips.register(this.$searchInput, { key: 'K', position: { x: '5%', y: '50%' } });
+
+        // the bar and the column boxes are one focus loop: Tab goes through
+        // the bar, then the boxes in column order, then round again, and
+        // Escape leaves it, back to the grid (the search and sort stay)
+        interactionManager.registerLoop(this.$sortBar, {
+            level: 1,
+            parts: [ this.$filterRow ],
+            exitKeys: [ 'Escape' ],
+            closeFocusMode: 'default',
+        });
+        // keys typed here aren't the grid's (which listens on the document).
+        // stopped once the loop has had them: its listeners are on these
+        // same elements, added first
+        for (let $region of [ this.$sortBar, this.$filterRow ])
+            $region.addEventListener('keydown', event => event.stopPropagation());
+        // a box out of view: the grid scrolls to its column, and the header
+        // with it, rather than the focus scrolling the header alone
+        this.$filterRow.addEventListener('focusin', (event) => this._scrollToFilterBox(event.target as HTMLElement));
+
+        this.$searchInput.addEventListener('input', () => {
+            this.$searchClear.style.visibility = this.$searchInput.value !== '' ? '' : 'hidden';
+            clearTimeout(this._searchTimer);
+            this.classList.add('search-pending');  // dims from the first keystroke until the results show
+            this._searchTimer = setTimeout(() => this._applySearch(), 250);
+        });
+        this.$searchInput.addEventListener('keydown', (event: KeyboardEvent) => {
+            if (event.key === 'Enter')
+                this._applySearch();
+        });
+        this.$searchClear.addEventListener('click', (event) => {
+            event.stopPropagation();
+            this.$searchInput.value = '';
+            this._applySearch();
+            this.$searchInput.focus();
+        });
+
+        // searching one column is its box beneath the header
+        this.controller.on('openSearch', (columnIds?: number[]) => columnIds?.length ? this.openColumnFilter(columnIds[0]) : this.openSearch());
+        this.controller.on('toggleSearch', () => {
+            // an empty bar closes again; a search or sort is never lost to it
+            if (this._searchOpen && this.$searchInput.value === '' && this.model.attributes.sortKeys.length === 0)
+                this._closeSearch();
+            else
+                this.openSearch(true);
+        });
+        this.model.on('change:search', () => {
+            let search = this.model.attributes.search;
+            if (search.text !== '')
+                this._searchWhole = search.whole;
+            // a column deleted takes its term with it
+            for (let columnId of [ ...this._terms.keys() ])
+                if ( ! this.model.getColumnById(columnId)) {
+                    this._terms.delete(columnId);
+                    this._termsWhole.delete(columnId);
+                }
+            for (let columnId of [ ...this._picks.keys() ])
+                if ( ! this.model.getColumnById(columnId))
+                    this._picks.delete(columnId);
+            if (document.activeElement !== this.$searchInput)
+                this.$searchInput.value = search.text;
+            this._updateSearch();
+            this._updateSortBar();
+            let termIds = new Set((search.terms ?? [ ]).map(term => term.columnId));
+            for (let $header of this.$headers)
+                $header.classList.toggle('filtered', termIds.has(parseInt($header.dataset.id)));
+            for (let $column of this.$columns)
+                $column?.classList.toggle('searched', termIds.has(parseInt($column.dataset.id)));
+            this._highlightMatches();
+        });
+        this.model.on('cellsChanged', () => this._highlightMatches());
+        this.model.on('columnsChanged', () => this._layoutFilterRow());
+    }
+
+    openSearch(fromRibbon = false) {
+        this._searchOpen = true;
+        this._updateSearch();
+        this._updateSortBar();
+        // shortcut: the focus manager pulls focus back into the ribbon for 200ms
+        // after a ribbon click, so it's waited out; replace with a focus hand-over
+        // in the interaction manager if it gains one
+        setTimeout(() => {
+            this.$searchInput.focus();
+            this.$searchInput.select();
+        }, fromRibbon ? 250 : 0);
+    }
+
+    _scrollToFilterBox($control: HTMLElement) {
+        let $cell = $control.closest<HTMLElement>('.jmv-filter-cell');
+        let column = $cell ? this.model.getColumnById(parseInt($cell.dataset.id ?? '')) : undefined;
+        if ( ! column || this._lefts?.[column.dIndex] === undefined)
+            return;
+        // focusing it may have scrolled the header itself, out of line with the grid
+        this.$header.scrollLeft = 0;
+        let dir = document.body.dir === 'rtl' ? -1 : 1;
+        let x = this._lefts[column.dIndex];
+        let right = x + this._widths[column.dIndex];
+        let scrollX = this.$container.scrollLeft * dir;
+        let containerRight = scrollX + (this.$container.clientWidth - TableView.getScrollbarWidth());
+        if (right > containerRight)
+            this.$container.scrollLeft = (scrollX + right - containerRight) * dir;
+        else if (x - this._rowHeaderWidth < scrollX)
+            this.$container.scrollLeft = (x - this._rowHeaderWidth) * dir;
+    }
+
+    // Ctrl+Shift+F: the search, opening the bar if it's closed
+    focusSearch() {
+        if ( ! this._searchOpen) {
+            this.openSearch();
+            return;
+        }
+        this.$searchInput.focus();
+        this.$searchInput.select();
+    }
+
+    openColumnFilter(columnId: number) {
+        this._searchOpen = true;
+        if ( ! this._filtersShown)
+            this._setFiltersShown(true);
+        this._updateSortBar();
+        let $input = this.$filterRow.querySelector<HTMLInputElement>(`input[data-id="${ columnId }"]`);
+        let $levels = this.$filterRow.querySelector<HTMLElement>(`.jmv-filter-cell[data-id="${ columnId }"] .jmv-filter-levels`);
+        // after the context menu has closed and handed the focus back
+        setTimeout(() => {
+            $levels?.focus({ preventScroll: true });
+            $input?.focus({ preventScroll: true });
+            $input?.select();
+        }, 0);
+    }
+
+    // ends the sort and every search (the bar's and the columns'), leaving
+    // the bar, and the column boxes if shown, open for another
+    _clearSearchAndSort() {
+        // kept open by the search, as the sort ending would otherwise close it
+        this._searchOpen = true;
+        this.$searchInput.value = '';
+        this._terms.clear();
+        this._termsWhole.clear();
+        this._picks.clear();
+        // emptied first, so a box's pending input applies nothing; then the
+        // boxes are made again, fresh (no highlight, contains mode, all levels)
+        for (let $input of this.$filterRow.querySelectorAll('input'))
+            $input.value = '';
+        for (let $cell of this.$filterRow.querySelectorAll('.jmv-filter-cell'))
+            $cell.remove();
+        this._layoutFilterRow();
+        this._applySearch();
+        if (this.model.attributes.sortKeys.length > 0)
+            this.controller.setSort([ ]);
+        this._updateSortBar();
+        this.$searchInput.focus();
+    }
+
+    _closeSearch() {
+        clearTimeout(this._searchTimer);
+        this._searchOpen = false;
+        this.$searchInput.value = '';
+        if (this.model.isSearching())
+            this._applySearch();
+        this._updateSortBar();
+        this.$searchInput.blur();
+    }
+
+    async _applySearch() {
+        clearTimeout(this._searchTimer);
+        this._updateSearch();
+        let text = this.$searchInput.value;
+        let current = this.model.attributes.search;
+        let terms: SearchTerm[] = [ ...this._terms ].filter(([ , term ]) => term !== '').map(([ columnId, term ]) => ({ columnId, text: term, whole: this._termsWhole.has(columnId) }));  // each box has its own mode
+        for (let [ columnId, pick ] of this._picks)
+            terms.push({ columnId, text: '', whole: false, labels: [ ...pick.labels ], missing: pick.missing });
+        if (text === '' && current.text === '' && terms.length === 0 && (current.terms ?? [ ]).length === 0) {
+            this.classList.remove('search-pending');
+            return;
+        }
+        // the rows dim while the search runs, so the new rows appearing is expected
+        let request = (this._searchRequest ?? 0) + 1;
+        this._searchRequest = request;
+        this.classList.add('search-pending');
+        try {
+            await this.model.setSearch({ text, columnIds: [ ], whole: this._searchWhole, terms });
+            this.$container.scrollTop = 0;  // the results start at the top; scrolled far down, they'd be out of view
+            await this._nextCells();
+        }
+        catch (error) {
+            this.controller._notifyEditProblem({ title: error.message, message: error.cause, type: 'error' });
+        }
+        finally {
+            if (this._searchRequest === request)  // a later search keeps them dimmed
+                this.classList.remove('search-pending');
+        }
+    }
+
+    _highlightMatches() {
+        // marks the text matched in the cells displayed: a column's own term, else the search of every column.
+        // a term of ticked levels has no text, so its column marks the search's
+        let search = this.model.attributes.search;
+        let terms = new Map((search.terms ?? [ ]).filter(term => term.text !== '').map(term => [ term.columnId, term ]));
+        for (let $column of this.$columns) {
+            if ( ! $column)
+                continue;
+            let term = terms.get(parseInt($column.dataset.id));
+            let text = (term ? term.text : search.text).toLowerCase();
+            let whole = term ? term.whole : search?.whole;
+            for (let cell of $column.children as HTMLCollectionOf<HTMLElement>) {
+                if ( ! cell.classList.contains('jmv-column-cell') || cell.dataset.type === 'bool')
+                    continue;
+                let value = cell.textContent;
+                let at = text === '' ? -1 : value.toLowerCase().indexOf(text);
+                let length = text.length;
+                if (whole && text !== '') {
+                    // as the server matches: the whole cell, and a decimal at its shown places ('2.5' is 2.500)
+                    let equal = value.toLowerCase() === text || (cell.dataset.type === 'number' && value.includes('.') && text.trim() !== '' && Number(text) === Number(value));
+                    at = equal ? 0 : -1;
+                    length = value.length;
+                }
+                if (at === -1) {
+                    if (cell.firstElementChild?.tagName === 'MARK' || cell.querySelector('mark'))
+                        cell.textContent = value;
+                    continue;
+                }
+                cell.replaceChildren(value.slice(0, at), h('mark', { }, value.slice(at, at + length)), value.slice(at + length));
+            }
+        }
+    }
+
+    _nextCells(): Promise<void> {
+        // the new rows' cells are read after the response; nothing is read when the rows didn't change
+        return new Promise(resolve => {
+            let done = () => {
+                clearTimeout(timer);
+                this.model.off('cellsChanged', done);
+                resolve();
+            };
+            let timer = setTimeout(done, 300);
+            this.model.on('cellsChanged', done);
+        });
+    }
+
+    // a select is as wide as its widest option; this sizes it to the one
+    // shown, where CSS's field-sizing can't
+    _sizeToSelected($select: HTMLSelectElement) {
+        if (CSS.supports('field-sizing', 'content'))
+            return;
+        let text = $select.selectedOptions[0]?.textContent ?? '';
+        let $measure = h('span', { style: 'position: absolute; visibility: hidden; white-space: pre;' }, text);
+        $select.after($measure);
+        let style = getComputedStyle($select);
+        // room for the padding and the arrow
+        let extra = parseFloat(style.paddingInlineStart) + parseFloat(style.paddingInlineEnd) + 24;
+        $select.style.width = `${ Math.ceil($measure.getBoundingClientRect().width + extra) }px`;
+        $measure.remove();
+    }
+
+    _useVariableList($select: HTMLSelectElement, list: VariableList, columns: () => Column[], excludeNone: boolean) {
+        // shows jamovi's variable list in place of the select's native menu,
+        // which on macos only reports the choice after its closing animation
+        $select.setAttribute('aria-owns', list.id);
+        let toggle = () => {
+            if (dropdown.isVisible() === true && dropdown.focusedOn() === $select) {
+                dropdown.hide();
+            }
+            else {
+                list.setParent($select);
+                list.populate(columns(), excludeNone);
+                dropdown.show($select, list);
+            }
+        };
+        $select.addEventListener('mousedown', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            toggle();
+            $select.focus();
+        });
+        $select.addEventListener('keydown', (event: KeyboardEvent) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                toggle();
+            }
+            else if (event.key === 'Escape' && dropdown.isVisible() === true && dropdown.focusedOn() === $select) {
+                event.preventDefault();
+                dropdown.hide();
+            }
+        });
+    }
+
+    _updateSearch() {
+        this.$searchInput.placeholder = _('Search all columns');
+        let nTerms = [ ...this._terms.values() ].filter(term => term !== '').length + this._picks.size;
+        this.$columnSearchButton.setAttribute('aria-pressed', this._filtersShown ? 'true' : 'false');
+        this.$columnSearchButton.querySelector('.jmv-column-search-badge').textContent = nTerms > 0 ? String(nTerms) : '';
+        this._setSearchMode(this._searchWhole);
+        this.$searchClear.style.visibility = this.$searchInput.value !== '' ? '' : 'hidden';
+
+        let search = this.model.attributes.search;
+        if ( ! this.model.isSearching())
+            this.$searchCount.textContent = '';
+        else if (search.matches === 1)
+            this.$searchCount.textContent = _('1 row');
+        else
+            this.$searchCount.textContent = _('{0} rows', [ search.matches ]);
+    }
+
+    _updateSortBar() {
+        let wasOpen = this.$sortBar.classList.contains('open');
+        let sortKeys = this.model.attributes.sortKeys;
+        let open = sortKeys.length > 0 || this._searchOpen || this.model.isSearching() || this._filtersShown;
+        this.classList.toggle('sorting', open);  // header sort arrows on hover while the bar is open
+        let items: HTMLElement[] = [ ];
+
+        if (open) {
+            if (sortKeys.length > 0)
+                items.push(h('span', { class: 'jmv-sort-bar-label' }, _('Sorted by')));
+
+            sortKeys.forEach((key, index) => {
+                let column = this.model.getColumnById(key.columnId);
+                if (column)
+                    items.push(this._createSortChip(key, index, column.name));
+            });
+
+            let unsorted = this.model.attributes.columns.filter(column => {
+                return this.controller._isSortable(column) && ! column.hidden && ! sortKeys.some(key => key.columnId === column.id);
+            });
+            if (unsorted.length > 0) {
+                let $add = h('select', { class: 'jmv-sort-bar-add', 'aria-label': _('Add column to sort') },
+                    h('option', { value: '' }, sortKeys.length > 0 ? _('+ Add column') : _('+ Sort by')),
+                    ...unsorted.map(column => h('option', { value: String(column.id) }, column.name)));
+                $add.addEventListener('change', () => this.controller.sortColumn(parseInt($add.value)));
+                this._useVariableList($add, this._sortList, () => unsorted, true);
+                items.push($add);
+            }
+
+            if (sortKeys.length > 0 && this.model.attributes.sortStale) {
+                let $resort = h('button', { class: 'jmv-sort-bar-resort' }, `\u21BB ${ _('Re-sort') }`);
+                $resort.addEventListener('click', () => this.controller.resort());
+                items.push($resort);
+            }
+
+            // with a sort or search on, it clears them and the bar stays
+            // open; with none, it closes the bar
+            let active = sortKeys.length > 0 || this.model.isSearching() || this.$searchInput.value !== ''
+                || this._terms.size > 0 || this._picks.size > 0;
+            let $clear = active
+                ? h('button', { class: 'jmv-sort-bar-clear', title: _('Clear the search and the sort') }, _('Clear'))
+                : h('button', { class: 'jmv-sort-bar-clear', title: _('Close the search and sort bar') }, _('Close'));
+            $clear.addEventListener('click', () => {
+                if (active)
+                    this._clearSearchAndSort();
+                else {
+                    if (this._filtersShown)
+                        this._setFiltersShown(false);
+                    this._closeSearch();
+                }
+            });
+            items.push($clear);
+        }
+
+        let startHeight = this.$sortBar.offsetHeight;
+        this.$sortBar.classList.remove('moving');
+        this._sortBarAnimation?.cancel();
+
+        // the last contents stay until the bar has closed
+        let hiding = wasOpen && ! open;
+        if ( ! hiding)
+            this.$sortItems.replaceChildren(...items);
+        let $add = this.$sortItems.querySelector<HTMLSelectElement>('.jmv-sort-bar-add');
+        if ($add)
+            this._sizeToSelected($add);
+        this.$sortBar.classList.toggle('open', open);
+
+        if (wasOpen !== open) {
+            this._sortBarMoved = performance.now();
+
+            let closed = { height: '0', paddingBlock: '0', borderBottomWidth: '0', opacity: 0 };
+            this.$sortBar.classList.add('moving');
+            let height = `${hiding ? startHeight : this.$sortBar.offsetHeight}px`;
+            let frames = hiding ? [ { height }, closed ] : [ closed, { height } ];
+            let duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
+
+            this._sortBarAnimation = this.$sortBar.animate(frames, { duration, easing: 'ease-out' });
+            this._sortBarAnimation.onfinish = () => {
+                if (hiding)
+                    this.$sortItems.replaceChildren();
+                this.$sortBar.classList.remove('moving');
+                this._resizeHandler();
+            };
+        }
     }
 
     _addResizeListeners($element: HTMLElement) {
@@ -829,6 +1345,7 @@ class TableView extends HTMLElement implements DataSetView {
 
         this.controller.enableDisableActions();
         this._updateViewRange();
+        this._updateSortIndicators();  // a sort column may be renamed
 
         if (aFilterChanged)
             this.model.readCells(this.model.attributes.viewport);
@@ -845,7 +1362,7 @@ class TableView extends HTMLElement implements DataSetView {
         let rowHeader = false;
         let colHeader = false;
 
-        let bounds = this.getBoundingClientRect();
+        let bounds = this.$header.getBoundingClientRect();  // beneath the sort bar
         let bodyBounds = this.$body.getBoundingClientRect();
 
         if (y - bounds.top >= 0 && y - bounds.top < this._rowHeight) // on column header
@@ -1246,6 +1763,10 @@ class TableView extends HTMLElement implements DataSetView {
     _dblClickHandler(event: MouseEvent) {
         let element = document.elementFromPoint(event.clientX, event.clientY);
 
+        // the bar appearing or vanishing moves the table under the second click
+        if (element.closest('.jmv-column-header-sort, .jmv-sort-bar') || performance.now() - this._sortBarMoved < 500)
+            return;
+
         if (element.closest('.select-all')) {
             this._fitColumnsToHeaders(this.$headers);
             return;
@@ -1541,7 +2062,9 @@ class TableView extends HTMLElement implements DataSetView {
         this._focusCell.setAttribute('aria-activedescendant', currentReadout === 'gridCellReabable1' ? 'gridCellReabable2' : 'gridCellReabable1');
 
         if (interactionManager.getMode() === 'default') {
-            if (document.activeElement !== this._focusCell)
+            // not while typing a search; the rows refreshing would take the focus
+            let searching = this.$sortBar.contains(document.activeElement) || this.$filterRow.contains(document.activeElement);
+            if (document.activeElement !== this._focusCell && ! searching)
                 this._focusCell.focus({preventScroll: true});
         }
     }
@@ -2445,6 +2968,7 @@ class TableView extends HTMLElement implements DataSetView {
 
         this.classList.remove('resizing');
 
+        this._layoutFilterRow();
         this._resizeHandler();
     }
 
@@ -2457,8 +2981,10 @@ class TableView extends HTMLElement implements DataSetView {
             if ( ! column || column.name === '')  // virtual
                 continue;
 
+            // room for the sort arrow is kept, as it appears on hover while sorting
             let width = $header.querySelector<HTMLElement>('.jmv-column-header-icon').offsetWidth
                 + $header.querySelector('.jmv-column-header-label').scrollWidth
+                + Math.max($header.querySelector<HTMLElement>('.jmv-column-header-sort').offsetWidth, 14)
                 + 14;  // padding, border and rounding
 
             if (width > column.width) {
@@ -2503,6 +3029,7 @@ class TableView extends HTMLElement implements DataSetView {
                 let missing = cellInfo.missing;
 
                 this._updateCell(cell, content, true, dps, filt, missing, isFC);
+                this.refreshCellColour(cell, columnInfo, rowOffset + rowNo);
             }
         }
 
@@ -2526,6 +3053,10 @@ class TableView extends HTMLElement implements DataSetView {
         if (rowHeaders.length === 0)
             return;
 
+        // dividers mark rows hidden by filters; when sorted, the row
+        // numbers aren't consecutive anyway, so dividers aren't shown
+        let sorted = this.model.isSorted();
+
         for (let index of changed) {
             let currentNum = rowNums[index];
             let aboveNum = rowNums[index - 1];
@@ -2540,7 +3071,10 @@ class TableView extends HTMLElement implements DataSetView {
             else
                 current.classList.remove('virtual');
 
-            if (Number.isFinite(aboveNum)) {
+            if (sorted) {
+                current.classList.remove('split-above');
+            }
+            else if (Number.isFinite(aboveNum)) {
                 if (currentNum !== aboveNum + 1)
                     current.classList.add('split-above');
                 else
@@ -2557,7 +3091,7 @@ class TableView extends HTMLElement implements DataSetView {
         let currentNum = rowNums[index];
         let belowNum = rowNums[index + 1];
 
-        if (Number.isFinite(belowNum)) {
+        if (Number.isFinite(belowNum) && ! sorted) {
             let below = rowHeaders[index + 1];
             if (currentNum !== belowNum - 1)
                 below.classList.add('split-above');
@@ -2568,7 +3102,7 @@ class TableView extends HTMLElement implements DataSetView {
         // adds a split to the very first visible row in the data set
         // (if necessary)
         if (changed[0] === 0 && this.viewport.top === 0) {
-            if (rowNums[0] !== 0)
+            if (rowNums[0] !== 0 && ! sorted)
                 rowHeaders[0].classList.add('split-above');
             else
                 rowHeaders[0].classList.remove('split-above');
@@ -2614,6 +3148,7 @@ class TableView extends HTMLElement implements DataSetView {
                     $column.style.insetInlineStart = `${left}px`;
                     $header.style.insetInlineStart = `${left}px`;
                 }
+                this._layoutFilterRow();
             }
         }
     }
@@ -2623,6 +3158,7 @@ class TableView extends HTMLElement implements DataSetView {
         let cells = this.model.get('cells');
         let filtered = this.model.get('filtered');
         let viewportLeft = this.model.get('viewport').left;
+        let viewportTop = this.model.get('viewport').top;
 
         for (let changed of changedCells) {
             let cellList = cells[changed.colIndex];
@@ -2646,6 +3182,9 @@ class TableView extends HTMLElement implements DataSetView {
 
                 this._updateCell(cell, content, true, dps, filt, missing, isFC);
             }
+
+            // the data set row displayed may have changed (e.g. a re-sort)
+            this.refreshCellColour(cell, columnInfo, viewportTop + changed.rowIndex);
         }
     }
 
@@ -2812,6 +3351,376 @@ class TableView extends HTMLElement implements DataSetView {
         this.viewport = { top : topRow, bottom : botRow, left : leftColumn, right : rightColumn };
 
         this.refreshCells(oldViewport, this.viewport);
+        this._layoutFilterRow();
+    }
+
+    _setFiltersShown(shown: boolean) {
+        this._filtersShown = shown;
+        let from = this._rowHeight + (shown ? 0 : this._filterRowHeight);
+        let to = this._rowHeight + (shown ? this._filterRowHeight : 0);
+        this.style.gridTemplateRows = `auto ${ to }px 1fr 22px`;
+        this.$header.style.height = `${ to }px`;
+        this.classList.toggle('filters-shown', shown);
+        if ( ! shown && (this._terms.size > 0 || this._picks.size > 0)) {
+            // hidden terms would search unseen
+            this._terms.clear();
+            this._termsWhole.clear();
+            this._picks.clear();
+            for (let $input of this.$filterRow.querySelectorAll('input'))
+                $input.value = '';
+            this._applySearch();
+        }
+        if (shown)
+            this._layoutFilterRow();
+        this._updateSearch();
+        this._updateSortBar();
+
+        // the header row grows, revealing the boxes, and the grid moves down with it (like the bar opening)
+        let reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        let timing: KeyframeAnimationOptions = { duration: reduce ? 0 : 200, easing: 'ease-out' };
+        this._filterRowAnimation?.forEach(animation => animation.cancel());
+        this._filterRowAnimation = [
+            this.animate([ { gridTemplateRows: `auto ${ from }px 1fr 22px` }, { gridTemplateRows: `auto ${ to }px 1fr 22px` } ], timing),
+            this.$header.animate([ { height: `${ from }px` }, { height: `${ to }px` } ], timing),
+            this.$filterRow.animate([ { opacity: shown ? 0 : 1 }, { opacity: shown ? 1 : 0 } ], timing),
+        ];
+        this._filterRowAnimation[0].onfinish = () => {
+            this._filterRowAnimation = null;
+            if ( ! this._filtersShown)
+                this._layoutFilterRow();  // the boxes go once they're out of sight
+            this._resizeHandler();
+        };
+        if (shown)
+            this.$filterRow.querySelector<HTMLElement>('input, .jmv-filter-levels')?.focus({ preventScroll: true });
+    }
+
+    _layoutFilterRow() {
+        if ( ! this._filtersShown) {
+            this.$filterRow.replaceChildren();
+            return;
+        }
+        this.$filterRow.style.top = `${ this._rowHeight }px`;
+        this.$filterRow.style.height = `${ this._filterRowHeight }px`;
+        let $corner = this.$filterRow.querySelector<HTMLElement>('.jmv-filter-corner');
+        if ( ! $corner) {
+            // its × closes the column search (the bar stays)
+            let $close = h('button', { class: 'jmv-filter-close jmv-search-field-clear', title: _('Close the column search'), 'aria-label': _('Close the column search') });
+            $close.addEventListener('click', () => this._setFiltersShown(false));
+            $corner = h('div', { class: 'jmv-filter-corner' }, $close);
+            // kept from the header's own handling, which takes a press here
+            // as one on the select all corner above
+            $corner.addEventListener('pointerdown', event => event.stopPropagation());
+            this.$filterRow.prepend($corner);
+        }
+        $corner.style.width = `${ this._rowHeaderWidth }px`;
+        // shortcut: a box for every column, not only those in view; fine to a few hundred columns, virtualise past that
+        let existing = new Map<number, HTMLElement>();
+        for (let $cell of this.$filterRow.querySelectorAll<HTMLElement>('.jmv-filter-cell'))
+            existing.set(parseInt($cell.dataset.id), $cell);
+        let boxed = new Set<number>();
+        for (let column of this.model.attributes.columns) {
+            if (column.dIndex === -1 || column.columnType === 'none' || this._lefts[column.dIndex] === undefined)
+                continue;
+            boxed.add(column.dIndex);
+            let $cell = existing.get(column.id);
+            existing.delete(column.id);
+            let kind = this._isLevelColumn(column) ? 'levels' : 'text';
+            if ($cell && $cell.dataset.kind !== kind) {
+                // the measure type changed: the box changes with it, and its search ends
+                let searched = this._terms.has(column.id) || this._picks.has(column.id);
+                this._terms.delete(column.id);
+                this._termsWhole.delete(column.id);
+                this._picks.delete(column.id);
+                $cell.remove();
+                $cell = undefined;
+                if (searched)
+                    setTimeout(() => this._applySearch(), 0);
+            }
+            if ( ! $cell) {
+                $cell = kind === 'levels' ? this._createLevelBox(column.id) : this._createFilterBox(column.id);
+                this.$filterRow.append($cell);  // the others stay put: moving a box would take its focus
+            }
+            $cell.style.insetInlineStart = `${ this._lefts[column.dIndex] }px`;
+            $cell.style.width = `${ this._widths[column.dIndex] }px`;
+            $cell.style.top = '0';
+            $cell.style.height = '100%';
+            if (kind === 'levels') {
+                this._updateLevelBox($cell, column);
+                continue;
+            }
+            let $input = $cell.querySelector('input');
+            $input.setAttribute('aria-label', _('Search {0}', [ column.name ]));
+            $input.placeholder = _('Search');
+        }
+        for (let $gone of existing.values())
+            $gone.remove();
+
+        // in column order, as Tab goes through them in the page's order.
+        // the box with the focus stays put (moving it would lose the focus),
+        // and the others go round it
+        let dIndexOf = ($cell: HTMLElement) => this.model.getColumnById(parseInt($cell.dataset.id ?? ''))?.dIndex ?? Number.MAX_SAFE_INTEGER;
+        let $cells = [ ...this.$filterRow.querySelectorAll<HTMLElement>('.jmv-filter-cell') ];
+        let ordered = [ ...$cells ].sort((a, b) => dIndexOf(a) - dIndexOf(b));
+        if (ordered.some(($cell, i) => $cell !== $cells[i])) {
+            let at = ordered.findIndex($cell => $cell.contains(document.activeElement));
+            if (at === -1) {
+                this.$filterRow.append(...ordered);
+            }
+            else {
+                ordered[at].before(...ordered.slice(0, at));
+                ordered[at].after(...ordered.slice(at + 1));
+            }
+        }
+
+        // the columns without a box (the empty ones past the data) get an
+        // empty cell, so the row's lines carry on like the grid's
+        for (let $empty of this.$filterRow.querySelectorAll('.jmv-filter-empty'))
+            $empty.remove();
+        for (let dIndex = 0; dIndex < this._lefts.length; dIndex++) {
+            if (boxed.has(dIndex) || this._lefts[dIndex] === undefined)
+                continue;
+            let $empty = h('div', { class: 'jmv-filter-empty', 'aria-hidden': 'true' });
+            $empty.style.insetInlineStart = `${ this._lefts[dIndex] }px`;
+            $empty.style.width = `${ this._widths[dIndex] }px`;
+            this.$filterRow.append($empty);
+        }
+    }
+
+    _createMatchMode(whole: boolean, onChange: (whole: boolean) => void): { $mode: HTMLElement, set: (whole: boolean) => void } {
+        // a box's icon picks how it matches: the magnifier for part of a cell, '=' for the whole cell;
+        // a native select laid over it is the menu, so it's reachable and announced from the keyboard
+        let $select = h('select', { class: 'jmv-search-mode-select', title: _('How the search matches'), 'aria-label': _('How the search matches') },
+            h('option', { value: 'part' }, _('Contains')),
+            h('option', { value: 'whole' }, _('Is exactly'))) as HTMLSelectElement;
+        let $mode = h('span', { class: 'jmv-search-mode' },
+            h('span', { class: 'jmv-search-field-glyph', 'aria-hidden': 'true' }),
+            h('span', { class: 'jmv-search-mode-equals', 'aria-hidden': 'true' }),
+            h('span', { class: 'jmv-search-mode-caret', 'aria-hidden': 'true' }),
+            $select);
+        let set = (whole: boolean) => {
+            $select.value = whole ? 'whole' : 'part';
+            $mode.classList.toggle('whole', whole);
+        };
+        set(whole);
+        $select.addEventListener('change', () => {
+            set($select.value === 'whole');
+            onChange($select.value === 'whole');
+        });
+        $select.addEventListener('click', event => event.stopPropagation());  // not the field's, which focuses the input
+        return { $mode, set };
+    }
+
+    _isLevelColumn(column: Column): boolean {
+        // a column with no levels yet (new, empty) keeps the text box until it has some
+        return (column.measureType === MeasureType.NOMINAL || column.measureType === MeasureType.ORDINAL) && (column.levels?.length ?? 0) > 0;
+    }
+
+    _createLevelBox(columnId: number): HTMLElement {
+        // a level column's box: what's ticked, opening a list of the levels to tick
+        let $pick = h('button', { class: 'jmv-filter-levels', 'aria-haspopup': 'true', 'aria-expanded': 'false' },
+            h('span', { class: 'jmv-filter-levels-icon', 'aria-hidden': 'true' }),
+            h('span', { class: 'jmv-filter-levels-text' }),
+            h('span', { class: 'jmv-filter-levels-more' }));
+        let $field = h('div', { class: 'jmv-filter-field' }, $pick);
+        let $cell = h('div', { class: 'jmv-filter-cell', 'data-id': String(columnId), 'data-kind': 'levels' }, $field);
+        let toggle = () => {
+            if (dropdown.isVisible() === true && dropdown.focusedOn() === $pick)
+                dropdown.hide();
+            else
+                dropdown.show($pick, this._createLevelList(columnId, $cell));
+        };
+        // on press, not click: pressing moves focus out of an open list, which closes it,
+        // and the click would then open it again (as the sort bar's variable list does);
+        // on the whole box, so its padding and border count too
+        $field.addEventListener('mousedown', (event) => {
+            event.preventDefault();
+            toggle();
+        });
+        $pick.addEventListener('click', (event) => {
+            if (event.detail === 0)  // Enter or Space
+                toggle();
+        });
+        $pick.addEventListener('keydown', (event) => {
+            if (event.key === 'ArrowDown' && ! (dropdown.isVisible() === true && dropdown.focusedOn() === $pick)) {
+                event.preventDefault();
+                event.stopPropagation();  // opens the list, rather than moving to the box below
+                toggle();
+            }
+        });
+        for (let type of [ 'pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu' ])
+            $cell.addEventListener(type, event => event.stopPropagation());  // not selecting cells
+        return $cell;
+    }
+
+    _updateLevelBox($cell: HTMLElement, column: Column) {
+        // 'All', the first level ticked and '+N' for the rest, or 'None'
+        let pick = this._picks.get(column.id);
+        let ticked = pick ? column.levels.map(level => level.label).filter(label => pick.labels.has(label)) : [ ];
+        if (pick?.missing)
+            ticked.push(_('(Missing)'));
+        let $pick = $cell.querySelector<HTMLElement>('.jmv-filter-levels')!;
+        let text = ! pick ? _('All') : ticked.length === 0 ? _('None') : ticked[0];
+        $pick.querySelector('.jmv-filter-levels-text')!.textContent = text;
+        $pick.querySelector('.jmv-filter-levels-more')!.textContent = pick && ticked.length > 1 ? `+${ ticked.length - 1 }` : '';
+        $pick.title = pick ? ticked.join(', ') || _('None') : _('All');
+        $pick.setAttribute('aria-label', _('Levels of {0}: {1}', [ column.name, pick ? ticked.join(', ') || _('None') : _('All') ]));
+        $cell.classList.toggle('active', !! pick);
+    }
+
+    _createLevelList(columnId: number, $cell: HTMLElement): DropdownContent {
+        // the column's levels to tick, with how many rows each has
+        let column = this.model.getColumnById(columnId);
+        let levels = column.levels.map(level => level.label as string);
+
+        let $find = h('input', { class: 'jmv-level-list-find', spellcheck: 'false', autocomplete: 'off', placeholder: levels.length > 8 ? _('Search {0} levels', [ levels.length ]) : _('Search levels'), 'aria-label': _('Search the levels') }) as HTMLInputElement;
+        let $items = h('div', { class: 'jmv-level-list-items' });
+        let $hint = h('div', { class: 'jmv-level-list-hint' });
+        let $all = h('button', { class: 'jmv-level-list-action' });
+        let $clear = h('button', { class: 'jmv-level-list-action' }, _('Clear'));
+        let item = (label: string, text: string, missing = false) => {
+            let $box = h('input', { type: 'checkbox', 'data-label': label }) as HTMLInputElement;
+            if (missing)
+                $box.dataset.missing = '1';
+            let $item = h('label', { class: 'jmv-level-list-item' + (missing ? ' missing' : '') }, $box,
+                h('span', { class: 'jmv-level-list-label' }, text),
+                h('span', { class: 'jmv-level-list-count' }));
+            return $item;
+        };
+        let $levelItems = levels.map(label => item(label, label));
+        let $missing = item('', _('(Missing)'), true);
+        $items.append(...$levelItems);
+        let $missingGroup = h('div', { class: 'jmv-level-list-missing' }, h('div', { class: 'jmv-level-list-sep' }), $missing);
+        let $list = h('div', { class: 'jmv-level-list' }, $find, $items, $hint, $missingGroup,
+            h('div', { class: 'jmv-level-list-sep' }), h('div', { class: 'jmv-level-list-actions' }, $all, $clear)) as unknown as DropdownContent;
+        // the grid scrolling to the top on each tick isn't a reason to close
+        $list.isScrollTarget = (target) => target === $items || target === this.$container;
+
+        let boxes = () => [ ...$list.querySelectorAll<HTMLInputElement>('input[type=checkbox]') ];
+        let show = () => {
+            let pick = this._picks.get(columnId);
+            for (let $box of boxes())
+                $box.checked = ! pick || ($box.dataset.missing ? pick.missing : pick.labels.has($box.dataset.label ?? ''));
+        };
+        let set = (labels: Set<string>, missing: boolean) => {
+            // everything ticked is no search at all
+            if (missing && levels.every(label => labels.has(label)))
+                this._picks.delete(columnId);
+            else
+                this._picks.set(columnId, { labels, missing });
+            show();
+            this._updateLevelBox($cell, column);
+            this._updateSearch();
+            this._applySearch();
+        };
+        let shown = () => $levelItems.filter($item => ! $item.hidden);
+        let narrow = () => {
+            let text = $find.value.toLowerCase();
+            for (let [ i, $item ] of $levelItems.entries()) {
+                let at = text === '' ? 0 : levels[i].toLowerCase().indexOf(text);
+                $item.hidden = at === -1;
+                let $label = $item.querySelector('.jmv-level-list-label')!;
+                if (text === '' || at === -1)
+                    $label.textContent = levels[i];
+                else
+                    $label.replaceChildren(levels[i].slice(0, at), h('mark', { }, levels[i].slice(at, at + text.length)), levels[i].slice(at + text.length));
+            }
+            let n = shown().length;
+            $hint.textContent = text === '' ? '' : _('{0} of {1} levels', [ n, levels.length ]);
+            $hint.hidden = text === '';
+            $missingGroup.hidden = text !== '';
+            $all.textContent = text === '' ? _('Select all') : _('Select these {0}', [ n ]);
+        };
+        $items.addEventListener('change', (event) => {
+            let $box = event.target as HTMLInputElement;
+            let pick = this._picks.get(columnId);
+            let labels = new Set(pick ? pick.labels : levels);
+            if ($box.checked)
+                labels.add($box.dataset.label ?? '');
+            else
+                labels.delete($box.dataset.label ?? '');
+            set(labels, pick ? pick.missing : true);
+        });
+        $missing.addEventListener('change', () => {
+            let pick = this._picks.get(columnId);
+            set(new Set(pick ? pick.labels : levels), ($missing.querySelector('input') as HTMLInputElement).checked);
+        });
+        $all.addEventListener('click', () => {
+            if ($find.value === '')
+                set(new Set(levels), true);
+            else
+                set(new Set(shown().map($item => ($item.querySelector('input') as HTMLInputElement).dataset.label ?? '')), false);
+        });
+        $clear.addEventListener('click', () => set(new Set(), false));
+        $find.addEventListener('input', narrow);
+        $list.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape')  // back to the box, once the list has closed
+                setTimeout(() => $cell.querySelector<HTMLElement>('.jmv-filter-levels')?.focus({ preventScroll: true }), 0);
+            else if (event.key !== 'Tab')
+                event.stopPropagation();  // not the grid's
+        });
+        show();
+        narrow();
+        setTimeout(() => $find.focus({ preventScroll: true }), 0);
+
+        // the counts are within every other search (ticking here doesn't change them); a level none of those rows have is greyed
+        this.model.countLevels(columnId).then(({ counts, missing }) => {
+            for (let [ i, $item ] of [ ...$levelItems, $missing ].entries()) {
+                let count = i < $levelItems.length ? counts[i] : missing;
+                if (count === undefined)
+                    continue;
+                $item.querySelector('.jmv-level-list-count')!.textContent = String(count);
+                $item.classList.toggle('empty', count === 0);
+            }
+        }).catch(() => { });  // shortcut: no counts if the request fails; the list still works
+        return $list;
+    }
+
+    _createFilterBox(columnId: number): HTMLElement {
+        let $input = h('input', { class: 'jmv-filter-box jmv-search-field-input', 'data-id': String(columnId), spellcheck: 'false', autocomplete: 'off' }) as HTMLInputElement;
+        let $clear = h('button', { class: 'jmv-search-field-clear', title: _('Clear'), 'aria-label': _('Clear'), tabindex: '-1' });
+        let $mode = this._createMatchMode(this._termsWhole.has(columnId), (whole) => {
+            if (whole)
+                this._termsWhole.add(columnId);
+            else
+                this._termsWhole.delete(columnId);
+            apply();
+            $input.focus({ preventScroll: true });
+        }).$mode;
+        let $field = h('div', { class: 'jmv-filter-field' }, $mode, $input, $clear);
+        let $cell = h('div', { class: 'jmv-filter-cell', 'data-id': String(columnId), 'data-kind': 'text' }, $field);
+        $input.value = this._terms.get(columnId) ?? '';
+        let timer: ReturnType<typeof setTimeout>;
+        let update = () => $cell.classList.toggle('active', $input.value !== '');
+        let apply = () => {
+            clearTimeout(timer);
+            if ($input.value === '')
+                this._terms.delete(columnId);  // an empty box is no search
+            else
+                this._terms.set(columnId, $input.value);
+            update();
+            this._updateSearch();
+            this._applySearch();
+        };
+        update();
+        $field.addEventListener('click', () => $input.focus({ preventScroll: true }));
+        $clear.addEventListener('click', () => {
+            $input.value = '';
+            apply();
+            $input.focus({ preventScroll: true });
+        });
+        $input.addEventListener('input', () => {
+            update();
+            this.classList.add('search-pending');
+            clearTimeout(timer);
+            timer = setTimeout(apply, 250);
+        });
+        $input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter')
+                apply();
+        });
+        for (let type of [ 'pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu' ])
+            $cell.addEventListener(type, event => event.stopPropagation());  // not selecting cells
+        return $cell;
     }
 
     _createHeader(colNo: number, left: number) {
@@ -2837,6 +3746,7 @@ class TableView extends HTMLElement implements DataSetView {
                 'aria-colindex': String(column.dIndex),
                 'aria-label': label,
             }, column.name),
+            h('div', { class: 'jmv-column-header-sort', title: _('Sort (hold Shift to sort by this column only)') }),
             h('div', { class: 'jmv-column-header-resizer', 'data-index': String(column.dIndex) }),
             h('div', { class: 'jmv-column-header-colour' }),
             h('div', { class: 'sub-selection-bar' }));
@@ -2844,6 +3754,15 @@ class TableView extends HTMLElement implements DataSetView {
         header.style.insetInlineStart = `${left}px`;
         header.style.width = `${column.width}px`;
         header.style.height = `${this._rowHeight}px`;
+
+        this._updateHeaderSort(header);
+
+        header.querySelector('.jmv-column-header-sort').addEventListener('pointerdown', (event: PointerEvent) => {
+            if (event.button !== 0)
+                return;
+            event.stopPropagation();  // doesn't change the selection
+            this.controller.sortColumn(parseInt(header.dataset.id), event.shiftKey);
+        });
 
         return header;
     }
@@ -2902,10 +3821,22 @@ class TableView extends HTMLElement implements DataSetView {
         return cell;
     }
 
+    _dataRowNo(rowNo: number): number | null {
+        // the data set row displayed at a view row; these differ when sorted,
+        // or when filtered rows are hidden (null if not yet known)
+        let remapped = this.model.isSorted() || (this.model.get('filtersVisible') === false && this.model.filterCount() > 0);
+        if ( ! remapped)
+            return rowNo;
+        let viewport = this.model.attributes.viewport;
+        let rowNum = this.model.attributes.rowNums[rowNo - viewport.top];
+        return Number.isFinite(rowNum) ? rowNum : null;
+    }
+
     refreshCellColour(cell: Element, columnInfo: Column, rowNo: number) {
         if ( ! cell)
             return;
-        if (this._isCellEdited(columnInfo, rowNo))
+        let dataRowNo = this._dataRowNo(rowNo);
+        if (dataRowNo !== null && this._isCellEdited(columnInfo, dataRowNo))
             cell.classList.add('cell-edited');
         else
             cell.classList.remove('cell-edited');
