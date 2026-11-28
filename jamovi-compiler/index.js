@@ -44,6 +44,8 @@ const ARGS = [
     { name: 'index', type: Number },
     { name: 'assume-app-version', type: String },
     { name: 'build-hash', type: String },
+    { name: 'ref', type: String },
+    { name: 'subdir', type: String },
 ];
 
 import temp from 'temp';
@@ -56,6 +58,7 @@ import parseR from './parser.js';
 import utils from './utils.js';
 import installer from './installer.js';
 import docker from './docker.js';
+import remote from './remote.js';
 import sourcify from './sourcify.js';
 import i18n from './i18n.js';
 import log from 'log';
@@ -73,6 +76,9 @@ try {
     usage += '    jmc --prepare path\n';
     usage += '    jmc --install path     [--home path|docker:container]\n';
     usage += '    jmc --check            [--home path]\n';
+    usage += '\n';
+    usage += '    --build and --install also take a git url in place of path\n';
+    usage += '                     [--ref branch|tag|commit] [--subdir path]\n';
     usage += '\n';
     usage += '    jmc --i18n path  --create code     [--verbose]\n';
     usage += '                     --update [code]   [--verbose]\n';
@@ -150,6 +156,16 @@ try {
     else {
         console.log(usage);
         process.exit(0);
+    }
+
+    // a url gets cloned into a temp dir, and built from there
+    if (remote.isUrl(srcDir)) {
+        if (args.prepare)
+            throw '--prepare needs a local path, because it writes the generated files into the source';
+        srcDir = remote.fetch(srcDir, { ref: args.ref, subdir: args.subdir });
+    }
+    else if (args.ref || args.subdir) {
+        throw '--ref and --subdir only apply when building from a url';
     }
 
     // '--home docker:container' builds the module in a container off that

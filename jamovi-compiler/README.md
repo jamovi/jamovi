@@ -19,6 +19,15 @@ or if the target R package isn't the current directory
 
     jmc /path/to/package
 
+### from a url
+
+`--install` and `--build` also take a git url, in which case the module is cloned into a temporary directory (removed afterwards) and built from there:
+
+    jmc --install https://github.com/owner/repo
+    jmc --install https://github.com/owner/repo --ref 1a2b3c4 --subdir mymodule
+
+`--ref` is a branch, tag or commit (the default branch otherwise), and `--subdir` is where the module sits within the repository. A github page url such as `https://github.com/owner/repo/tree/<ref>/<subdir>` works too. Because the clone is thrown away, the module's dependencies are compiled afresh each time.
+
 ## what it does
 
 The jamovi-compiler looks for `.a.yaml` and `.r.yaml` files in your package's `inst/jamovi` folder. From these it generates header, body and UI files. For example, a package with the following files:
