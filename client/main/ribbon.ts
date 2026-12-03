@@ -1,7 +1,6 @@
 
 'use strict';
 
-import AppMenu from './ribbon/appmenu';
 import DataTab from './ribbon/datatab';
 import VariablesTab from './ribbon/variablestab';
 import AnnotationTab from './ribbon/annotationtab';
@@ -40,7 +39,6 @@ export class RibbonModel extends EventMap<IRibbonModelData>{
     _analysesTab: AnalyseTab;
     _plotsTab: PlotsTab;
     _editTab: AnnotationTab;
-    appMenu: AppMenu;
     _modules: Modules;
     _settings: Settings;
 
@@ -121,10 +119,8 @@ export class RibbonView extends EventDistributor {
     $ribbonTabs: HTMLElement;
     $body: HTMLElement;
     $fileButton: HTMLElement;
-    $fullScreen: HTMLElement;
     tabSelection: SelectionLoop;
     $tabs: NodeListOf<HTMLElement>;
-    appMenu: AppMenu;
     notifs: Notifs;
 
     constructor(model: RibbonModel) {
@@ -155,7 +151,6 @@ export class RibbonView extends EventDistributor {
             if (this.selectedTab) {
                 this.selectedTab.el.classList.add('selected');
                 this.selectedTab.el.setAttribute('aria-selected', 'true');
-                this.$fullScreen.setAttribute('data-tabname', this.selectedTab.name);
             }
 
             if (changed) {
@@ -165,14 +160,12 @@ export class RibbonView extends EventDistributor {
         }, this);
 
         this.classList.add('jmv-ribbon');
-        this.appMenu = new AppMenu(this.model);
 
         this.append(h('div', { class: 'jmv-ribbon-header app-dragable', role: 'group', 'aria-orientation': 'horizontal' },
             h('button', { class: 'jmv-ribbon-tab file-tab', 'data-tabname': 'file', role: 'toolbaritem', 'aria-label': _('File'), 'aria-haspopup': 'true', 'aria-expanded': 'false' },
                 h('span', { style: 'font-size: 150%; pointer-events: none;', class: 'mif-menu' })),
             h('div', { class: 'ribbon-tabs', role: 'tablist' }),
-            h('div', { id: 'jmv-user-button' }),
-            h('button', { class: 'jmv-ribbon-fullscreen', 'aria-label': _('Enable/disable full screen mode') })));
+            h('div', { id: 'jmv-user-button' })));
         this.append(h('div', { id: 'ribbon-body', class: 'jmv-ribbon-body jmv-ribbon-group-body-horizontal', hloop: 'true', role: 'tabpanel', 'aria-roledescription': '' }));
 
         this.notifs = new Notifs();
@@ -181,14 +174,12 @@ export class RibbonView extends EventDistributor {
         interactionManager.registerLoop(this);
 
         this.$header = this.querySelector<HTMLElement>('.jmv-ribbon-header');
-        this.$header.append(this.appMenu);
         this.$ribbonTabs = this.querySelector<HTMLElement>('.ribbon-tabs');
         this.tabSelection = new SelectionLoop('ribbon-tabs', this.$ribbonTabs);
         this.$ribbonTabs.classList.add('block-focus-left', 'block-focus-right');
 
         this.$body   = this.querySelector<HTMLElement>('.jmv-ribbon-body');
         this.$fileButton = this.querySelector<HTMLElement>('.jmv-ribbon-tab[data-tabname="file"]');
-        this.$fullScreen = this.querySelector<HTMLElement>('.jmv-ribbon-fullscreen');
 
         this.$fileButton.addEventListener('click', (event) => {
             let newEvent = new CustomEvent<{tabName: keyof TabTypes, withMouse: boolean}>('tabSelected', { detail: { tabName: 'file', withMouse: event.detail > 0 }});
@@ -229,23 +220,6 @@ export class RibbonView extends EventDistributor {
 
             this.model.set('selectedTab', tab.name);
         });
-
-        this.$fullScreen.addEventListener('click', () => {
-            let event = new CustomEvent('toggle-screen-state');
-            this.dispatchEvent(event);
-            //this.trigger('toggle-screen-state');
-        });
-        keyTips.register(this.$fullScreen, {
-                key: 'S',
-                position: { x: '50%', y: '75%' },
-                action: (event) => {
-                    let newEvent = new CustomEvent('toggle-screen-state');
-                    this.dispatchEvent(newEvent);
-                        //this.trigger('toggle-screen-state');
-                },
-                label: _('Toggle screen state')
-            }
-        );
 
         let tabShortcutAction = (event) => {
             this.tabSelection.selectElement(event.target);
@@ -296,15 +270,6 @@ export class RibbonView extends EventDistributor {
 
         this.$tabs = this.$header.querySelectorAll<HTMLElement>('.jmv-ribbon-tab:not(.file-tab)');
 
-        keyTips.register(this.appMenu, {
-            key: 'M',
-            position: { x: '50%', y: '75%' },
-            action: (event) => {
-                    this.appMenu.toggleMenu(false);
-                }
-            }
-        );
-
         
 
         this._refresh();
@@ -335,8 +300,6 @@ export class RibbonView extends EventDistributor {
 
     _menuClosed() {
         this.style.zIndex = '';
-
-        this.appMenu.hide();
 
         this.focus();
     }

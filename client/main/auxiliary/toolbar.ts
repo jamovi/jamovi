@@ -24,6 +24,8 @@ export default class AuxToolbar {
     reorderable = true;
     // the registered order, restored when reordering is disabled
     defaultOrder: AuxViewId[];
+    // buttons that act rather than open a view (see addAction())
+    actions: HTMLButtonElement[] = [];
 
     constructor(views: AuxView[], options: { reorderable?: boolean } = {}) {
         this.element = h('div', {
@@ -41,10 +43,19 @@ export default class AuxToolbar {
             label: _('Assistance panel toolbar'),
         });
 
+        // the fixed buttons go last, whatever their registered order, so the
+        // reorderable ones come before them and can't be moved past them
+        views = [ ...views.filter(view => ! view.fixed), ...views.filter(view => view.fixed) ];
+
         for (const view of views) {
             const button = view.createToolbarButton();
             button.dataset.auxView = view.id;
+            button.classList.toggle('aux-toolbar-fixed', view.fixed);
             button.addEventListener('click', event => this.handleClick(event, view.id));
+            // a click leaves focus where it is, for the view to take: focus
+            // landing in the toolbar first, the focus manager pulls it back
+            // there (for a moment after) when the view takes it
+            button.addEventListener('mousedown', event => event.preventDefault());
             button.addEventListener('pointerdown', event => this.handlePointerDown(event, view.id));
             button.addEventListener('pointermove', event => this.handlePointerMove(event));
             button.addEventListener('pointerup', event => this.handlePointerUp(event));
@@ -65,7 +76,7 @@ export default class AuxToolbar {
         this.reorderable = reorderable;
 
         for (const button of this.buttons.values()) {
-            if (reorderable)
+            if (reorderable && ! this.isFixed(button))
                 button.setAttribute('aria-keyshortcuts', 'Control+ArrowUp Control+ArrowDown');
             else
                 button.removeAttribute('aria-keyshortcuts');
@@ -84,8 +95,31 @@ export default class AuxToolbar {
             if (button)
                 this.element.append(button);
         }
+        this.placeActions();
         if (focused instanceof HTMLElement && this.element.contains(focused) && document.activeElement !== focused)
             focused.focus();
+    }
+
+    // adds a button that does something rather than open a view (i.e. the
+    // split screen toggle). Actions sit just above the fixed buttons, and
+    // like them are never reordered.
+    addAction(button: HTMLButtonElement) {
+        button.classList.add('aux-toolbar-button', 'aux-toolbar-fixed', 'aux-toolbar-action');
+        button.type = 'button';
+        // as with the views' buttons, a click leaves focus where it is
+        button.addEventListener('mousedown', event => event.preventDefault());
+        this.actions.push(button);
+        this.placeActions();
+    }
+
+    placeActions() {
+        const firstFixedView = this.element.querySelector('.aux-toolbar-fixed:not(.aux-toolbar-action)');
+        for (const action of this.actions)
+            this.element.insertBefore(action, firstFixedView);
+    }
+
+    isFixed(button: Element | null | undefined): boolean {
+        return button?.classList.contains('aux-toolbar-fixed') ?? false;
     }
 
     handleClick(event: MouseEvent, view: AuxViewId) {
@@ -99,7 +133,7 @@ export default class AuxToolbar {
     }
 
     handlePointerDown(event: PointerEvent, view: AuxViewId) {
-        if (event.button !== 0 || ! this.reorderable)
+        if (event.button !== 0 || ! this.reorderable || this.isFixed(this.buttons.get(view)))
             return;
 
         this.pressedView = view;
@@ -194,7 +228,8 @@ export default class AuxToolbar {
 
         this.updateDragCursor(true);
 
-        const buttons = Array.from(this.element.querySelectorAll<HTMLButtonElement>('.aux-toolbar-button:not(.dragging)'));
+        // the fixed buttons aren't dropped beside, so nothing lands among them
+        const buttons = Array.from(this.element.querySelectorAll<HTMLButtonElement>('.aux-toolbar-button:not(.dragging):not(.aux-toolbar-fixed)'));
         if (buttons.length === 0) {
             this.clearDropIndicator();
             return;
@@ -284,7 +319,7 @@ export default class AuxToolbar {
             return;
 
         const button = this.buttons.get(view);
-        if ( ! button)
+        if ( ! button || this.isFixed(button))
             return;
 
         // keep keyboard navigation from also moving focus
@@ -299,13 +334,13 @@ export default class AuxToolbar {
         }
         else {
             const next = button.nextElementSibling;
-            if (next === null)
+            if (next === null || this.isFixed(next))
                 return;
             this.element.insertBefore(button, next.nextElementSibling);
         }
 
         button.focus();
-        const buttons = Array.from(this.element.querySelectorAll('.aux-toolbar-button'));
+        const buttons = Array.from(this.element.querySelectorAll('.aux-toolbar-button:not(.aux-toolbar-fixed)'));
         interactionManager.announce(_('{title} moved to position {position} of {count}', {
             title: button.title,
             position: (buttons.indexOf(button) + 1).toLocaleString(),

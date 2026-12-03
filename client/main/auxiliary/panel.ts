@@ -73,9 +73,8 @@ export default class AuxPanel {
             </svg>
         `));
 
-        const header = h('div', { id: 'aux-panel-header' },
-            this.titleElement,
-            h('div', { id: 'aux-panel-actions' }, this.pinButton, this.closeButton));
+        const actions = h('div', { id: 'aux-panel-actions' }, this.pinButton, this.closeButton);
+        const header = h('div', { id: 'aux-panel-header' }, this.titleElement, actions);
 
         const body = h('div', { id: 'aux-panel-body' });
 
@@ -83,6 +82,11 @@ export default class AuxPanel {
             const element = view.createPanelElement();
             body.append(element);
             this.viewElements.set(view.id, element);
+            for (const action of view.getPanelActions()) {
+                action.dataset.auxView = view.id;
+                action.hidden = true;
+                this.pinButton.before(action);
+            }
         }
 
         // the resize handle is placed by the grid, it's last here so it
@@ -134,15 +138,15 @@ export default class AuxPanel {
     }
 
     setPinned(pinned: boolean) {
-        const label = pinned ? _('Use overlay panel') : _('Pin panel');
+        const label = pinned ? _('Unpin panel') : _('Pin panel');
         this.pinButton.setAttribute('aria-label', label);
         this.pinButton.title = label;
         this.pinButton.classList.toggle('active', pinned);
         this.pinButton.replaceChildren(this.createActionIcon(pinned ? `
             <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="5" y="6" width="14" height="12" rx="2" />
-                <path d="M9 10h6" />
-                <path d="M9 14h6" />
+                <path d="M8 4h8" />
+                <path d="M9 4v5l-3 4h12l-3-4V4" fill="currentColor" />
+                <path d="M12 13v7" />
             </svg>
         ` : `
             <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -160,6 +164,8 @@ export default class AuxPanel {
             element.classList.toggle('active', active);
             element.setAttribute('aria-hidden', active ? 'false' : 'true');
         });
+        this.element.querySelectorAll<HTMLElement>('#aux-panel-actions [data-aux-view]')
+            .forEach(action => action.hidden = action.dataset.auxView !== view);
     }
 
     dispose() {

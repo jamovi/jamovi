@@ -29,8 +29,11 @@ export function findInitialFocus(element: HTMLElement): HTMLElement | null {
 }
 
 export type AuxViewId =
+    | 'analyses'
     | 'modules'
-    | 'help';
+    | 'help'
+    | 'account'
+    | 'settings';
 
 export type AuxViewSelection = AuxViewId | null;
 export type AuxPresentation = 'hidden' | 'overlay' | 'docked';
@@ -63,6 +66,8 @@ export class AuxView {
     // the panel's width when the view's first shown, from its entry; null
     // for the shell's default
     defaultWidth: number | null = null;
+    // kept at the toolbar's end, and never reordered (i.e. the settings)
+    fixed = false;
     private cleanups: Array<() => void> = [];
 
     constructor(id: AuxViewId) {
@@ -85,6 +90,11 @@ export class AuxView {
 
     getBody(): HTMLElement {
         return this.createBodyElement();
+    }
+
+    // buttons for the panel's header, beside the pin, shown while the view is
+    getPanelActions(): HTMLElement[] {
+        return [];
     }
 
     // the icon markup is fixed internal markup

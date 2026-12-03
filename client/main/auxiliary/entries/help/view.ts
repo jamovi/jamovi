@@ -1,4 +1,6 @@
-import { h } from '../../../../common/htmlelementcreator';
+import { h, htmlTrusted } from '../../../../common/htmlelementcreator';
+import type { IModuleMeta } from '../../../modules';
+import { createSearchBox, highlightSearch, matchesSearch, type SearchBox } from '../../search';
 import host from '../../../host';
 import type Instance from '../../../instance';
 import { Analysis } from '../../../analyses';
@@ -25,13 +27,27 @@ type DocRef = {
 // back through the breadcrumb, the link that was followed from it
 type DocFocus = 'crumb' | 'link' | null;
 
+type Translator = (value: string) => string;
+
+// the help home's modules, with whether each has documents
+type HomeModule = { module: IModuleMeta; translate: Translator; hasDocs: boolean };
+
 export default class HelpAuxView extends AuxView {
     model: Instance;
     titleElement: HTMLElement | null = null;
     crumbsElement: HTMLElement | null = null;
     contentElement: HTMLElement | null = null;
-    // the analysis the panel is following, as ns::name
+    // the analysis the panel is following, as ns::name ('' for none: the
+    // home); null when it's to be shown afresh
     followedKey: string | null = null;
+    // whether the panel follows the selected analysis; navigating in the
+    // panel stops it, so a page stays while an analysis is set up
+    following = true;
+    followButton: HTMLButtonElement | null = null;
+    searchBox: SearchBox | null = null;
+    homeModules: HomeModule[] = [];
+    // the help home's modules collapsed (they start open), kept as it's rebuilt
+    homeCollapsed = new Set<string>();
     // the document showing, and those its links were followed from, which
     // the breadcrumb leads back to
     current: DocRef | null = null;
@@ -57,10 +73,8 @@ export default class HelpAuxView extends AuxView {
 
     getIconSvg() {
         return `
-            <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9.5 9a2.5 2.5 0 1 1 4.2 1.8c-.9.8-1.7 1.3-1.7 2.7" />
-                <circle cx="12" cy="17.5" r="1" data-fill="currentColor" />
-                <circle cx="12" cy="12" r="9" />
+            <svg viewBox="0 0 24 24" fill="none">
+                <path data-fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z" />
             </svg>
         `;
     }
@@ -74,6 +88,11 @@ export default class HelpAuxView extends AuxView {
         this.crumbsElement = h('nav', { class: 'aux-help-crumbs', 'aria-label': _('Breadcrumb'), hidden: '' });
 
         this.contentElement = h('div', { class: 'aux-help-content', 'aria-live': 'polite' });
+        this.searchBox = createSearchBox({
+            label: _('Search help'),
+            onSearch: () => this.renderHome(),
+        });
+        this.searchBox.element.classList.add('aux-analyses-search');
         this.contentElement.addEventListener('click', event => this.onContentClick(event));
 
         const view = h('div', { class: 'aux-help-view' },
@@ -103,6 +122,12 @@ export default class HelpAuxView extends AuxView {
 
     onMount(): void {
         this.listen(this.model, 'change:selectedAnalysis', this.requestUpdate);
+        const onModulesChange = () => {
+            if (this.current === null)
+                void this.refreshHome();
+        };
+        this.listen(this.model.modules(), 'change:modules', onModulesChange);
+        this.listen(this.model.modules(), 'modulesChanged', onModulesChange);
 
         // zooming changes the width of chromium's scrollbars (in css pixels),
         // and fires a resize
@@ -118,6 +143,44 @@ export default class HelpAuxView extends AuxView {
         this.update();
     }
 
+    getPanelActions(): HTMLElement[] {
+        this.followButton = h('button', { type: 'button', class: 'aux-panel-action', 'aria-label': _('Follow the selected analysis'), title: _('Follow the selected analysis') });
+        this.followButton.addEventListener('click', () => this.setFollowing( ! this.following));
+        this.updateFollowButton();
+        return [ this.followButton ];
+    }
+
+    updateFollowButton(): void {
+        if (this.followButton === null)
+            return;
+        this.followButton.setAttribute('aria-pressed', String(this.following));
+        this.followButton.classList.toggle('active', this.following);
+        // a target, its centre filled while following
+        this.followButton.replaceChildren(h('div', { class: 'aux-panel-action-icon', 'aria-hidden': 'true' }, htmlTrusted(`
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round">
+                <circle cx="12" cy="12" r="6" />
+                <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+                ${ this.following ? '<circle cx="12" cy="12" r="2.2" fill="currentColor" />' : '' }
+            </svg>
+        `)));
+    }
+
+    setFollowing(following: boolean): void {
+        if (following === this.following)
+            return;
+        this.following = following;
+        this.followedKey = null;
+        this.updateFollowButton();
+        if (following) {
+            this.update();
+        }
+        else if (this.current !== null) {
+            // shown again, for its breadcrumb and Run button
+            this.current.scrollTop = this.scroller?.scrollTop ?? 0;
+            void this.show(this.current);
+        }
+    }
+
     // the width the document's scrollbar takes up, for the css to make room
     // for (see --aux-help-edge)
     measureScrollbar(): void {
@@ -128,13 +191,15 @@ export default class HelpAuxView extends AuxView {
     }
 
     update(): void {
+        if ( ! this.following)
+            return;
+
         const analysis = this.model.get('selectedAnalysis');
         if ( ! (analysis instanceof Analysis)) {
-            this.followedKey = null;
-            this.trail = [];
-            this.current = null;
-            this.loadId++;
-            this.showMessage(_('Select an analysis to see its help.'));
+            if (this.followedKey !== '') {
+                this.followedKey = '';
+                void this.showHome();
+            }
             return;
         }
 
@@ -185,7 +250,10 @@ export default class HelpAuxView extends AuxView {
         // only the last crumb's title has changed; rebuilding the breadcrumb
         // would lose the focus from the crumb focused above
         this.setCurrentCrumbTitle(doc.title);
-        this.contentElement.replaceChildren(article);
+        const run = this.following ? null : await this.createRunButton(doc);
+        if (loadId !== this.loadId)
+            return;
+        this.contentElement.replaceChildren(...(run ? [ run ] : []), article);
         // a document newly opened starts at the top
         this.scroller?.scrollTo({ top: doc.scrollTop ?? 0 });
         if (focus === 'link') {
@@ -195,6 +263,144 @@ export default class HelpAuxView extends AuxView {
             else
                 this.focusPreviousCrumb();
         }
+    }
+
+    // on an analysis' document, a button that runs it; the page stays (the
+    // panel isn't following) while it's set up
+    async createRunButton(doc: DocRef): Promise<HTMLElement | null> {
+        const modules: IModuleMeta[] = this.model.modules().get('modules') || [];
+        const module = modules.find(module => module.name === doc.ns);
+        const analysis = module?.analyses.find(analysis => `${ analysis.name.toLowerCase() }.md` === doc.path);
+        if (module === undefined || analysis === undefined)
+            return null;
+        const title = (await module.getTranslator)(analysis.title);
+        const button = h('button', { type: 'button', class: 'aux-help-run' }, _('Run {title}', { title }));
+        button.addEventListener('click', () => this.model.createAnalysis({ name: analysis.name, ns: module.name, title }));
+        return button;
+    }
+
+    // the modules, each with its overview and its analyses' documents
+    async showHome(focus = false): Promise<void> {
+        const loadId = ++this.loadId;
+        this.current = null;
+        this.trail = [];
+        this.setTitle('');
+        this.updateCrumbs();
+        if (this.contentElement === null || this.searchBox === null)
+            return;
+        this.contentElement.removeAttribute('aria-busy');
+        this.contentElement.replaceChildren(this.searchBox.element, h('div', { class: 'aux-help-toc' }));
+        this.scrollToTop();
+        if (focus)
+            this.searchBox.input.focus({ preventScroll: true });
+        await this.refreshHome(loadId);
+    }
+
+    // (re)lists the modules, as they're installed and removed
+    async refreshHome(loadId = this.loadId): Promise<void> {
+        const modules: IModuleMeta[] = this.model.modules().get('modules') || [];
+        // shortcut: a module's taken to have documents when it has an index.md
+        const [ translators, hasDocs ] = await Promise.all([
+            Promise.all(modules.map(module => module.getTranslator)),
+            Promise.all(modules.map(module => this.fetchDoc({ ns: module.name, path: 'index.md' }).then(text => text !== null))),
+        ]);
+        if (loadId !== this.loadId || this.current !== null)
+            return;
+
+        this.homeModules = modules.map((module, index) => ({ module, translate: translators[index], hasDocs: hasDocs[index] }));
+        this.renderHome();
+    }
+
+    // the home reads as a documentation's contents: a section per module, its
+    // analyses' documents listed under the ribbon menu's groups. searching
+    // narrows the same page, rather than giving way to a list
+    renderHome(): void {
+        const toc = this.contentElement?.querySelector('.aux-help-toc');
+        if ( ! toc)
+            return;
+        const query = (this.searchBox?.input.value ?? '').trim();
+
+        const sections = this.homeModules
+            .filter(item => item.hasDocs)
+            .map(item => this.createHomeSection(item, query))
+            .filter((section): section is HTMLElement => section !== null);
+
+        if (sections.length === 0 && query !== '') {
+            toc.replaceChildren(h('div', { class: 'aux-panel-placeholder' }, _('No help found.')));
+            return;
+        }
+
+        toc.replaceChildren(...sections);
+
+        const without = this.homeModules.filter(item => ! item.hasDocs).map(item => item.module.name);
+        if (without.length > 0 && query === '')
+            toc.append(h('p', { class: 'aux-help-toc-nodocs' }, _('No help yet: {modules}', { modules: without.join(', ') })));
+    }
+
+    // the module's section; null, searching, when nothing in it matches
+    createHomeSection({ module, translate }: HomeModule, query: string): HTMLElement | null {
+        const mark = (text: string) => highlightSearch(text, query);
+        const moduleTitle = translate(module.title);
+        const moduleMatches = query !== '' && (matchesSearch(module.name, query) || matchesSearch(moduleTitle, query));
+
+        // the analyses, under their menu groups, in the menu's order
+        const groups = new Map<string, HTMLElement>();
+        for (const analysis of this.getAnalyses(module)) {
+            const title = translate(analysis.title || analysis.menuTitle);
+            const text = [ title, translate(analysis.menuTitle || ''), translate(analysis.menuSubtitle || '') ].join('\n');
+            if (query !== '' && ! moduleMatches && ! matchesSearch(text, query))
+                continue;
+            const group = translate(analysis.menuGroup || '') || moduleTitle;
+            let list = groups.get(group);
+            if (list === undefined) {
+                list = h('ul', { class: 'aux-help-toc-list' });
+                groups.set(group, list);
+            }
+            list.append(h('li', {}, this.createHomeItem(module, `${ analysis.name.toLowerCase() }.md`, mark(title))));
+        }
+
+        if (query !== '' && ! moduleMatches && groups.size === 0)
+            return null;
+
+        const body = h('div', { class: 'aux-help-toc-module-body' },
+            h('ul', { class: 'aux-help-toc-list' },
+                h('li', {}, this.createHomeItem(module, 'index.md', _('Overview')))));
+        for (const [ group, list ] of groups)
+            body.append(h('h3', { class: 'aux-help-toc-group', dir: 'auto' }, mark(group)), list);
+
+        // the module's heading collapses it; searching, every section's open,
+        // so no match is hidden (and toggling then isn't remembered)
+        const section = h('details', { class: 'aux-help-toc-module' },
+            h('summary', { class: 'aux-help-toc-module-summary' },
+                h('h2', { class: 'aux-help-toc-module-title' },
+                    h('span', { dir: 'auto' }, mark(moduleTitle)),
+                    h('span', { class: 'aux-help-toc-module-name' }, mark(module.name)))),
+            body);
+        section.open = query !== '' || ! this.homeCollapsed.has(module.name);
+        section.addEventListener('toggle', () => {
+            if (query !== '')
+                return;
+            if (section.open)
+                this.homeCollapsed.delete(module.name);
+            else
+                this.homeCollapsed.add(module.name);
+        });
+        return section;
+    }
+
+    createHomeItem(module: IModuleMeta, path: string, label: string | Node): HTMLElement {
+        const button = h('button', { type: 'button', class: 'aux-help-toc-link' }, h('span', { dir: 'auto' }, label));
+        button.addEventListener('click', event => {
+            this.setFollowing(false);
+            void this.show({ ns: module.name, path }, this.isKeyboardClick(event, button) ? 'crumb' : null);
+        });
+        return button;
+    }
+
+    // an analysis in both the analyses and the plots menus is listed twice
+    getAnalyses(module: IModuleMeta): IModuleMeta['analyses'] {
+        const names = new Set<string>();
+        return module.analyses.filter(analysis => ! names.has(analysis.name) && names.add(analysis.name));
     }
 
     // focuses the crumb for the document the showing one was opened from, so
@@ -256,6 +462,7 @@ export default class HelpAuxView extends AuxView {
         if ( ! path.endsWith('.md'))
             return;
 
+        this.setFollowing(false);
         this.current.scrollTop = this.scroller?.scrollTop ?? 0;
         this.current.linkIndex = Array.from(this.contentElement?.querySelectorAll('a') ?? []).indexOf(link);
         this.trail.push(this.current);
@@ -281,19 +488,22 @@ export default class HelpAuxView extends AuxView {
         void this.show(doc, fromKeyboard ? 'link' : null);
     }
 
-    // the breadcrumb shows only once a link's been followed: the documents
-    // followed from, then the one showing
+    // the breadcrumb shows on a document while not following: the home, the
+    // documents followed from, then the one showing
     updateCrumbs(): void {
         if (this.crumbsElement === null)
             return;
 
-        this.crumbsElement.hidden = this.trail.length === 0;
-        if (this.trail.length === 0) {
+        const shown = ! this.following && this.current !== null;
+        this.crumbsElement.hidden = ! shown;
+        if ( ! shown) {
             this.crumbsElement.replaceChildren();
             return;
         }
 
-        const items: Node[] = [];
+        const home = h('button', { type: 'button', class: 'aux-help-crumb' }, _('Help'));
+        home.addEventListener('click', event => void this.showHome(this.isKeyboardClick(event, home)));
+        const items: Node[] = [ home, h('span', { class: 'aux-help-crumb-separator', 'aria-hidden': 'true' }, '›') ];
         this.trail.forEach((doc, index) => {
             const crumb = h('button', { type: 'button', class: 'aux-help-crumb', dir: 'auto' }, doc.title || doc.path);
             crumb.addEventListener('click', event => this.backTo(index, this.isKeyboardClick(event, crumb)));

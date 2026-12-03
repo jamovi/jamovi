@@ -28,6 +28,7 @@ import Notify from './notification';
 import { UserFacingError } from './errors';
 import interactionManager, { keyTips, shortcuts } from '../common/interactionmanager';
 import { AuxShell, createAuxViews } from './auxiliary';
+import SplitButton from './auxiliary/splitbutton';
 
 import './utils/headeralert';
 import type { HeaderAlert } from './utils/headeralert';
@@ -45,6 +46,7 @@ import keyboardJS  from 'keyboardjs';
 import HighContrast from '../common/highcontrast';
 import type { IModuleLibrary } from './modulelibrary';
 import ModulesAuxView from './auxiliary/entries/modules/view';
+import AnalysesAuxView from './auxiliary/entries/analyses/view';
 import { relocate } from './relocate';
 
 declare global {
@@ -260,14 +262,11 @@ const highContrast = new HighContrast(document.body, document.body, () => {
         .jmv-column-header-icon,
         .measure-type-icon,
         .silky-bs-flist-item-folder-browse-icon,
-        .silky-bs-fslist-browser-check-button,
-        .jmv-ribbon-appmenu-icon,
-        .jmv-ribbon-appmenu-back-button > div
+        .silky-bs-fslist-browser-check-button
         `);
 }, () => {
     return document.body.querySelectorAll(`
         .silky-bs-logo,
-        .jmv-ribbon-fullscreen,
         .silky-bs-back-button > div
         `);
 }, true);
@@ -321,8 +320,8 @@ ready(async() => {
     }, _('Focus on the variable setup'));
     shortcuts.register('Alt+KeyM', () => { // navigate to Application menu
         interactionManager.setMode('keyboard');
-        ribbon.appMenu.toggleMenu(false);
-    }, _('Open application menu'));
+        auxShell?.showView('settings');
+    }, _('Open the settings'));
     shortcuts.register('Alt+KeyL', () => { // navigate to Modules library
         interactionManager.setMode('keyboard');
         auxShell?.showView('modules');
@@ -530,7 +529,9 @@ ready(async() => {
         }
     });
 
-    ribbon.addEventListener('toggle-screen-state', () => {
+    // the aux toolbar's split screen button: shows both the data and the
+    // results, or hides the side whose tab isn't selected
+    const toggleScreenState = () => {
         if (forcedFullScreen)
             return;
 
@@ -551,7 +552,7 @@ ready(async() => {
         }
         else
             splitPanel.setMode('mixed');
-    });
+    };
 
     splitPanel.addPanel('main-table', { adjustable: true, fixed: false, anchor: 'left', role: 'data', placement: 'left' });
     splitPanel.addPanel('main-options', { adjustable: false, fixed: true, anchor: 'right', visible: false, role: 'options', placement: 'center' });
@@ -740,6 +741,36 @@ ready(async() => {
             auxShell?.showView('modules');
         },
     };
+
+    // Alt, M opens the settings, as it did the application menu they replaced
+    const settingsButton = auxShell.toolbar.buttons.get('settings');
+    if (settingsButton !== undefined) {
+        keyTips.register(settingsButton, {
+            key: 'M',
+            position: { x: '50%', y: '0%' },
+            action: () => auxShell?.showView('settings'),
+        });
+    }
+
+    // the split screen button sits above the settings, its icon following
+    // the split panel's mode and the selected tab
+    const splitButton = new SplitButton(toggleScreenState);
+    auxShell.toolbar.addAction(splitButton.element);
+    const updateSplitButton = () => splitButton.update(splitPanel.mode, ribbonModel.get('selectedTab') ?? '');
+    updateSplitButton();
+    splitPanel.addEventListener('mode-changed', updateSplitButton);
+    ribbonModel.on('change:selectedTab', updateSplitButton);
+    keyTips.register(splitButton.element, {
+        key: 'S',
+        position: { x: '50%', y: '0%' },
+        action: toggleScreenState,
+        label: _('Toggle screen state'),
+    });
+
+    // the analyses panel's + goes to the library's modules to install
+    const analysesView = auxShell.views.find(view => view.id === 'analyses');
+    if (analysesView instanceof AnalysesAuxView)
+        analysesView.onAddModules = () => library.show('not-installed');
 
     let mainTable = new TableView(dataSetModel, viewController, instance.settings());
     mainTable.id = 'spreadsheet';
