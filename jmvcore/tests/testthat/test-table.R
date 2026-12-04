@@ -157,3 +157,34 @@ test_that('Table folding works', {
 
     fold(table)
 })
+
+test_that('Table names are the row keys as JSON', {
+
+    # GIVEN a table
+    table <- Table$new()
+    table$addColumn(name='a', type='text')
+
+    # WHEN rows are added with different kinds of keys
+    table$addRow(rowKey=1)
+    table$addRow(rowKey='b')
+    table$addRow(rowKey=list('c', 'd'))
+
+    # THEN the names are the keys encoded as JSON, in order
+    expect_equal(table$names, c(toJSON(1), toJSON('b'), toJSON(list('c', 'd'))))
+})
+
+test_that('Table names start again after the rows are deleted', {
+
+    # GIVEN a table with two rows
+    table <- Table$new()
+    table$addColumn(name='a', type='text')
+    table$addRow(rowKey=1)
+    table$addRow(rowKey=2)
+
+    # WHEN the rows are deleted and a new row is added
+    table$deleteRows()
+    table$addRow(rowKey=3)
+
+    # THEN only the new row has a name
+    expect_equal(table$names, toJSON(3))
+})
