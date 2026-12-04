@@ -9,6 +9,19 @@ import DataSetViewModel from './dataset';
 import { Modules } from './modules';
 import { IReference } from './references';
 import { I18nData } from '../common/i18n';
+import { AddonId, MissingAddon, addonPrefix, addonIdOf, addonsKey, addonsInResults } from '../common/addons';
+
+// an addon to an analysis. its options are carried in the analysis' options,
+// named addons/<ns>/<name>/<option>
+export type AnalysisAddon = {
+    ns: string;
+    name: string;
+    title: string;
+    moduleTitle: string;
+    uijs: string;
+    i18n: I18nData | null;
+};
+
 
 export class Analysis {
     id: number;
@@ -26,6 +39,12 @@ export class Analysis {
     isReady: boolean;
     i18n: I18nData;
     uijs: string;
+    addons: AnalysisAddon[] = [];
+    // the addons in this analysis (from a file made where they were
+    // installed) whose modules aren't installed: those with options in it,
+    // and those known only from its results (see _findMissingAddons())
+    missingAddons: MissingAddon[] = [];
+    _addonIds: AddonId[] = [];
     references: IReference[];
     _parent: Analyses;
     values: {[name: string]: any};
@@ -96,6 +115,8 @@ export class Analysis {
                 let defn = await waitForDefn;
                 this.arbitraryCode = (defn.arbitraryCode || defn.arbitraryCode2);
                 this.missingModule = false;
+                await this._loadAddons();
+                this.missingAddons = this._findMissingAddons();
                 this.options.setValues(this.values);
                 this.isReady = true;
             }
@@ -117,8 +138,59 @@ export class Analysis {
         return key;
     }
 
-    setup(values: {[name: string]: any}) {
+    async _loadAddons() {
+        // the addons come from the server, their definitions from their
+        // modules. an addon whose module can't be read is left out
+        this.addons = [ ];
+        for (let id of this._addonIds) {
+            try {
+                let defn = await this.modules.getDefn(id.ns, id.name);
+                let i18n = await this.modules.getI18nDefn(id.ns);
+                let position: any = Object.values(defn.position ?? { })[0];
+                let moduleMeta = (this.modules.get('modules') ?? [ ]).find((meta: any) => meta.name === id.ns);
+                let prefix = addonPrefix(id.ns, id.name);
+                this.options.addDefinitions(defn.options.map((opt: any) => ({ ...opt, name: prefix + opt.name })));
+                this.addons.push({
+                    ns: id.ns,
+                    name: id.name,
+                    title: position?.title ?? id.name,
+                    moduleTitle: moduleMeta?.title ?? id.ns,
+                    uijs: defn.uijs,
+                    i18n: i18n,
+                });
+            }
+            catch (e) {
+                console.log(`Could not load addon ${ id.ns }::${ id.name }`, e);
+            }
+        }
+    }
+
+    _findMissingAddons(values: {[name: string]: any} | null = this.values, results: any = this.results): MissingAddon[] {
+        // an addon whose module is installed isn't missing, even if it isn't
+        // run (the server skips an addon which doesn't support this version
+        // of the analysis, and the results say so). one with options is found
+        // from them. one without leaves nothing in the analysis but its
+        // results, saved with the file, which go when the analysis runs again
+        const installed = new Set((this.modules.get('modules') ?? [ ]).map((meta: any) => meta.name));
+        const missing = new Map<string, MissingAddon>();
+        for (let name in values ?? { }) {
+            const id = addonIdOf(name);
+            if (id === null || installed.has(id.ns))
+                continue;
+            missing.set(`${ id.ns }::${ id.name }`, { ns: id.ns, name: id.name, settings: true });
+        }
+        for (let id of addonsInResults(results)) {
+            const key = `${ id.ns }::${ id.name }`;
+            if (installed.has(id.ns) || missing.has(key))
+                continue;
+            missing.set(key, { ns: id.ns, name: id.name, settings: false });
+        }
+        return [ ...missing.values() ];
+    }
+
+    setup(values: {[name: string]: any}, addons: AddonId[] = [ ]) {
         this.values = values;
+        this._addonIds = addons;
         this._notifySetup(this);
     }
 
@@ -132,12 +204,69 @@ export class Analysis {
         this.enabled = (res.enabled === undefined ? true : res.enabled);
         if (this.options) {
             if (this.options.setValues(res.options)) {
-                if (this._parent !== null) 
+                if (this._parent !== null)
                     this._parent._notifyOptionsChanged(this, !internal);
             }
         }
+        this._updateMissingAddons(res.options);
         if (this._parent !== null)
             this._parent._notifyResultsChanged(this);
+    }
+
+    // the missing addons the user has chosen to remove, which go to the server
+    // with the next request (see takeAddonsToRemove())
+    _addonsToRemove: AddonId[] = [];
+
+    removeMissingAddon(id: AddonId) {
+        // removes an addon which isn't installed (the user chose to, rather
+        // than wait for the analysis to run): the server removes its options,
+        // and runs the analysis again without its results
+        const key = addonsKey([ id ]);
+        if ( ! this.missingAddons.some((addon) => addon.settings && addonsKey([ addon ]) === key))
+            return;
+        this._addonsToRemove.push({ ns: id.ns, name: id.name });
+        this.missingAddons = this.missingAddons.filter((addon) => addonsKey([ addon ]) !== key);
+        if (this.values) {
+            const prefix = addonPrefix(id.ns, id.name);
+            for (let name in this.values) {
+                if (name.startsWith(prefix))
+                    delete this.values[name];
+            }
+        }
+        if (this._parent !== null) {
+            this._parent._notifyMissingAddonsChanged(this);
+            this._parent._notifyOptionsChanged(this);
+        }
+    }
+
+    takeAddonsToRemove(): AddonId[] {
+        const addons = this._addonsToRemove;
+        this._addonsToRemove = [ ];
+        return addons;
+    }
+
+    _updateMissingAddons(options: {[name: string]: any} | undefined) {
+        // the server removes the options of an addon which isn't installed
+        // when the user discards it (see removeMissingAddon()), so it's no
+        // longer missing (and the options panel stops saying so). its options
+        // are dropped from the values too, so a reload doesn't bring them back.
+        // an addon known only from its results stops being missing when the
+        // analysis runs again without it
+        if ( ! this.isReady)
+            return;
+        if (options && this.values && this.missingAddons.some((addon) => addon.settings)) {
+            for (let name in this.values) {
+                if (addonIdOf(name) !== null && ! (name in options))
+                    delete this.values[name];
+            }
+        }
+        const missing = this._findMissingAddons(options ?? this.values, this.results);
+        const key = (addons: MissingAddon[]) => addons.map((addon) => `${ addonsKey([ addon ]) }:${ addon.settings }`).join(',');
+        if (key(missing) === key(this.missingAddons))
+            return;
+        this.missingAddons = missing;
+        if (this._parent !== null)
+            this._parent._notifyMissingAddonsChanged(this);
     }
 
     updateHeading() {
@@ -216,6 +345,7 @@ interface CreateOpts {
     readonly index?: number;
     readonly dependsOn?: number;
     readonly options?: { [name: string]: any; };
+    readonly addons?: AddonId[];
     readonly results?: any;
     readonly references?: any;
     readonly enabled?: boolean;
@@ -321,7 +451,7 @@ class Analyses extends GroupBatchingEventEmittier {
         }
 
         if (options.options)
-            analysis.setup(options.options);
+            analysis.setup(options.options, options.addons);
 
         let results = options.results || {
             name: '',
@@ -466,6 +596,10 @@ class Analyses extends GroupBatchingEventEmittier {
 
     _notifyOptionsChanged(analysis: Analysis, incoming: boolean = false) : void {  // incoming is true if the options have been changed as a result of the server. It will be falsey if the change to the options has occured because of the client.
         this.trigger('analysisOptionsChanged', analysis, incoming);
+    }
+
+    _notifyMissingAddonsChanged(analysis: Analysis): void {
+        this.trigger('analysisMissingAddonsChanged', analysis);
     }
 
     _notifyAnalysisCreated(analysis: Analysis): void {

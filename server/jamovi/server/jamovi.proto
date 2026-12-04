@@ -63,6 +63,10 @@ message AnalysisRequest {
     bool arbitraryCode = 20;
     bool enabled = 21;
     int32 maxDurationSeconds = 22;
+
+    // the addons (which aren't installed) whose options the user has chosen
+    // to remove from the analysis
+    repeated AnalysisAddon removeAddons = 23;
 }
 
 enum AnalysisStatus {
@@ -97,6 +101,15 @@ message AnalysisResponse {
     bool hasTitle = 19;
     bool arbitraryCode = 20;
     bool enabled = 21;
+
+    // the addons active on the analysis. their options are carried in
+    // options, named addons/<ns>/<name>/<option>
+    repeated AnalysisAddon addons = 22;
+}
+
+message AnalysisAddon {
+    string ns = 1;
+    string name = 2;
 }
 
 message Reference {
@@ -315,6 +328,29 @@ message ResultsElement {
     bytes state = 14;
     Visible visible = 15;
     repeated string refs = 16;
+
+    // the addon an element is from, when it isn't its analysis'
+    AnalysisAddon addon = 17;
+    // the addons which changed this element of their analysis', and, of a
+    // table, the columns and rows (by name) each added (or showed), the
+    // cells (of the analysis' own columns and rows) each changed, whether it
+    // changed the title, and the notes (by key) it added or changed
+    repeated ResultsAddonChange modifiedBy = 18;
+}
+
+message ResultsAddonChange {
+    string ns = 1;
+    string name = 2;
+    repeated string columns = 3;
+    repeated string rows = 4;
+    repeated ResultsAddonCell cells = 5;
+    bool title = 6;
+    repeated string notes = 7;
+}
+
+message ResultsAddonCell {
+    string row = 1;
+    string column = 2;
 }
 
 
@@ -409,6 +445,8 @@ message AnalysisMeta {
     string menuTitle = 6;
     string menuSubtitle = 7;
     string category = 8;
+    // the analyses which are addons to this one
+    repeated AnalysisAddon addons = 9;
 }
 
 message ModuleMeta {
