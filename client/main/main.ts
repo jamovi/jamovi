@@ -290,8 +290,13 @@ ready(async() => {
     shortcuts.register('Ctrl+Shift+KeyS', () => ActionHub.get('saveAs').do(), _('Project Save As'));
     shortcuts.register('Ctrl+KeyS', () => ActionHub.get('save').do(), _('Save project'));
     shortcuts.register('Ctrl+KeyO', () => ActionHub.get('open').do(), _('Open data file'));
-    shortcuts.register('Escape', () => {
-        if (splitPanel.getSection(0).width < 100 && interactionManager.getMode() === 'default')
+    shortcuts.register('Escape', ({ fromWindow }) => {
+        // with the spreadsheet hidden, Escape closes the options: from the
+        // spreadsheet when nothing else is using it (the default mode), or
+        // from the options themselves, whatever the mode, as an Escape
+        // passed on from their frame is one nothing in them used
+        const fromOptions = fromWindow !== null && fromWindow === optionspanel.frameWindow();
+        if (splitPanel.isPanelCollapsed(splitPanel.getDataSection()) && (interactionManager.getMode() === 'default' || fromOptions))
             optionspanel.hideOptions();
     }, _('Hide analysis options'));
     shortcuts.register('Alt+KeyS', () => { // navigate to spreadsheet
