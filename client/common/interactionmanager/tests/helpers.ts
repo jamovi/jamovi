@@ -164,6 +164,7 @@ export type LifecycleTestContext = {
     };
     navigator: {
         keyboardfocusableElements: ReturnType<typeof vi.fn>;
+        loopFocusableElements: ReturnType<typeof vi.fn>;
         findFocusableElement: ReturnType<typeof vi.fn>;
     };
     input: {
@@ -234,7 +235,8 @@ export function createLifecycleContext(options: LifecycleContextOptions = {}): L
     const registry = {
         loops: new Map<FakeElement, FocusLoop>(),
         findLoop(element: FakeElement): FocusLoop | undefined {
-            return this.loops.get(element);
+            // as the real registry: a loop's root, or one of its parts
+            return this.loops.get(element) ?? [...this.loops.values()].find(loop => loop.parts.includes(element as unknown as HTMLElement));
         },
         unregister: vi.fn((element: FakeElement): FocusLoop => {
             const loop = registry.loops.get(element);
@@ -254,7 +256,10 @@ export function createLifecycleContext(options: LifecycleContextOptions = {}): L
     };
 
     const navigator = {
-        keyboardfocusableElements: vi.fn(() => []),
+        keyboardfocusableElements: vi.fn((..._args: unknown[]): unknown[] => []),
+        // as the real one: each of the loop's elements in turn
+        loopFocusableElements: vi.fn((elements: FakeElement[], level: string, onlyTabbable?: boolean) =>
+            elements.flatMap(element => navigator.keyboardfocusableElements(element, level, onlyTabbable))),
         findFocusableElement: vi.fn((element: FakeElement) => element.focus()),
     };
 
@@ -330,6 +335,7 @@ export function createLoopRegistry(): FocusLoopRegistry {
 
     registry.setElementHandlers({
         keyDown: vi.fn(),
+        exitKeyDown: vi.fn(),
         mouseMove: vi.fn(),
     });
 
