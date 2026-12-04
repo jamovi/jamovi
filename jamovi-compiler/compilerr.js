@@ -10,6 +10,10 @@ import process from 'process';
 import snapshots from './snapshots.js';
 
 import temp from 'temp';
+
+// dependencies whose data/ is needed at runtime
+const REQUIRES_DATA = [ 'rnaturalearth', 'rnaturalearthhires' ];
+
 temp.track();
 
 const compile = function(srcDir, moduleDir, paths, packageInfo, rVersion, rArch, log, options) {
@@ -157,8 +161,7 @@ const compile = function(srcDir, moduleDir, paths, packageInfo, rVersion, rArch,
 
         let dataArg = "'--no-data', "
         for (let dep of depends) {
-            if (['rnaturalearth', 'rnaturalearthhires'].includes(dep)) {
-                // requires data
+            if (REQUIRES_DATA.includes(dep)) {
                 dataArg = '';
                 break;
             }
@@ -413,9 +416,9 @@ const compile = function(srcDir, moduleDir, paths, packageInfo, rVersion, rArch,
 
     try {
         if (paths.rHome)
-            cmd = util.format('"%s" CMD INSTALL "--library=%s" --no-help --no-demo --no-html --no-docs --no-multiarch "%s"', paths.rExe, buildDir, tempPath);
+            cmd = util.format('"%s" CMD INSTALL "--library=%s" --no-data --no-help --no-demo --no-html --no-docs --no-multiarch "%s"', paths.rExe, buildDir, tempPath);
         else
-            cmd = util.format('R CMD INSTALL "--library=%s" --no-help --no-demo --no-html --no-docs --no-multiarch "%s"', buildDir, tempPath);
+            cmd = util.format('R CMD INSTALL "--library=%s" --no-data --no-help --no-demo --no-html --no-docs --no-multiarch "%s"', buildDir, tempPath);
         log.debug('executing ' + cmd);
         sh(cmd, { stdio: [0, 1, 1], encoding: 'utf-8', env: env } );
         log.debug('executed');
@@ -426,14 +429,11 @@ const compile = function(srcDir, moduleDir, paths, packageInfo, rVersion, rArch,
 
     log.debug('copying to R dir');
     fs.copySync(buildDir, rDir, { filter: (src) => {
-        let rel = path.relative(buildDir, src);
-        // if (rel.startsWith('BH/'))
-        //    return false;
-        if (rel.includes('/help/'))
+        // binary packages ignore INSTALL_opts, so strip these here
+        let [ pkg, dir ] = path.relative(buildDir, src).split(path.sep);
+        if (['help', 'html', 'doc'].includes(dir))
             return false;
-        if (rel.includes('/html/'))
-            return false;
-        if (rel.includes('/doc/'))
+        if (dir === 'data' && ! REQUIRES_DATA.includes(pkg))
             return false;
         return true;
     }});
