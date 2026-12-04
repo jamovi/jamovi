@@ -583,6 +583,8 @@ class Instance:
                 changed |= calculated
 
             if self._coms is not None and response is not None:
+                dataset.invalidate_view_order(rebuild=False)
+                response.viewOrderChanged = dataset.refresh_view_order()
                 controller.populate_schema_info(None, response)
                 # the client takes its undo state from every DataSetRR
                 response.changesCount = controller.mod_tracker.count
@@ -1512,6 +1514,8 @@ class Instance:
             column_pb.id = id
             column_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('REMOVE')
         calculated, _circular = self._update_from_outputs(dataset, None, [ ], deleted, broadcast)
+        dataset.invalidate_view_order(rebuild=False)
+        broadcast.viewOrderChanged = dataset.refresh_view_order()
         self._controllers[dataset.id].populate_schema_info(None, broadcast)
         self._coms.send(broadcast, self._instance_id)
         self.update_analyses(dataset, changed=changed | calculated)
