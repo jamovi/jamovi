@@ -7,6 +7,7 @@ from libcpp.string cimport string
 from libcpp.vector cimport vector
 from libcpp.list cimport list as cpplist
 from libcpp.pair cimport pair
+from libc.limits cimport INT_MIN
 
 from cython.operator cimport dereference as deref, postincrement as inc
 
@@ -69,7 +70,13 @@ cdef extern from "datasetw.h":
         void deleteRows(int start, int end) except +
         void deleteColumns(int start, int end) except +
         void refreshFilterState() except +
-        int getIndexExFiltered(int index) except +
+        bool refreshViewOrder(const vector[int] &columnIds, const vector[bool] &descending, bool exFiltered, const string &search, const vector[int] &searchColumnIds, bool searchWhole, const vector[int] &termIds, const vector[string] &termTexts, const vector[bool] &termWhole, const vector[bool] &termPick, const vector[vector[string]] &termLabels, const vector[bool] &termMissing) except +
+        vector[int] countLevels(int columnId, bool exFiltered, const string &search, const vector[int] &searchColumnIds, bool searchWhole, const vector[int] &termIds, const vector[string] &termTexts, const vector[bool] &termWhole, const vector[bool] &termPick, const vector[vector[string]] &termLabels, const vector[bool] &termMissing) except +
+        bool updateViewOrder(bool exFiltered, const string &search, const vector[int] &searchColumnIds, bool searchWhole, const vector[int] &termIds, const vector[string] &termTexts, const vector[bool] &termWhole, const vector[bool] &termPick, const vector[vector[string]] &termLabels, const vector[bool] &termMissing) except +
+        bool isViewOrderSorted(const vector[int] &columnIds, const vector[bool] &descending) except +
+        int viewRowCount() except +
+        int getDataIndex(int viewRow) except +
+        int getViewIndex(int dataRow) except +
         CColumn operator[](int index) except +
         CColumn operator[](const char *name) except +
         CColumn getColumnById(int id) except +
@@ -80,6 +87,15 @@ cdef extern from "datasetw.h":
         bool isEdited() except +
         void setBlank(bool blank) except +
         bool isBlank() except +
+
+def _level_terms(terms):
+    # a term is (column id, text, whole cell), or with (labels, missing) after
+    # it for a level list: the ticked levels' labels, and whether blanks match
+    pick = [ len(term) > 3 and term[3] is not None for term in terms ]
+    labels = [ [ label.encode('utf-8') for label in term[3] ] if p else [ ] for term, p in zip(terms, pick) ]
+    missing = [ (True if p and term[4] else False) for term, p in zip(terms, pick) ]  # bool() here is C++'s
+    return pick, labels, missing
+
 
 class ColumnIterator:
     def __init__(self, dataset):
@@ -198,19 +214,62 @@ cdef class DataSet:
     def set_weights(self, id: int):
         self._this.setWeights(id)
 
-    def get_index_ex_filtered(self, index):
-        if index < self.row_count_ex_filtered:
-            return self._this.getIndexExFiltered(index)
-        else:
-            return index - self.row_count_ex_filtered + self.row_count
-
-    def get_indices_ex_filtered(self, row_start, row_count):
-        offsets = map(self.get_index_ex_filtered, range(row_start, row_start + row_count))
-        offsets = list(offsets)
-        return offsets
-
     def refresh_filter_state(self):
         self._this.refreshFilterState()
+
+    def refresh_view_order(self, sort_keys, ex_filtered, search=None, terms=()):
+        cdef vector[int] column_ids = [ column_id for column_id, _ in sort_keys ]
+        cdef vector[bool] descending = [ desc for _, desc in sort_keys ]
+        text, search_ids, whole = search or ('', [ ], False)
+        term_ids = [ term[0] for term in terms ]
+        term_texts = [ term[1].encode('utf-8') for term in terms ]
+        term_whole = [ term[2] for term in terms ]
+        term_pick, term_labels, term_missing = _level_terms(terms)
+        return self._this.refreshViewOrder(column_ids, descending, ex_filtered, text.encode('utf-8'), search_ids, whole, term_ids, term_texts, term_whole, term_pick, term_labels, term_missing)
+
+    def update_view_order(self, ex_filtered, search=None, terms=()):
+        text, search_ids, whole = search or ('', [ ], False)
+        term_ids = [ term[0] for term in terms ]
+        term_texts = [ term[1].encode('utf-8') for term in terms ]
+        term_whole = [ term[2] for term in terms ]
+        term_pick, term_labels, term_missing = _level_terms(terms)
+        return self._this.updateViewOrder(ex_filtered, text.encode('utf-8'), search_ids, whole, term_ids, term_texts, term_whole, term_pick, term_labels, term_missing)
+
+    def count_levels(self, column_id, ex_filtered, search=None, terms=()):
+        text, search_ids, whole = search or ('', [ ], False)
+        term_ids = [ term[0] for term in terms ]
+        term_texts = [ term[1].encode('utf-8') for term in terms ]
+        term_whole = [ term[2] for term in terms ]
+        term_pick, term_labels, term_missing = _level_terms(terms)
+        return list(self._this.countLevels(column_id, ex_filtered, text.encode('utf-8'), search_ids, whole, term_ids, term_texts, term_whole, term_pick, term_labels, term_missing))
+
+    def is_view_order_sorted(self, sort_keys):
+        cdef vector[int] column_ids = [ column_id for column_id, _ in sort_keys ]
+        cdef vector[bool] descending = [ desc for _, desc in sort_keys ]
+        return self._this.isViewOrderSorted(column_ids, descending)
+
+    @property
+    def view_row_count(self):
+        return self._this.viewRowCount()
+
+    def get_data_indices(self, view_start, view_count):
+        cdef int view_end = min(view_start + view_count, self._this.viewRowCount())
+        cdef int i
+        indices = [ ]
+        for i in range(view_start, view_end):
+            indices.append(self._this.getDataIndex(i))
+        return indices
+
+    def get_view_indices(self, data_indices):
+        cdef int n_rows = self._this.rowCount()
+        cdef int view_row
+        view_rows = [ ]
+        for index in data_indices:
+            if index < n_rows:
+                view_row = self._this.getViewIndex(index)
+                if view_row != INT_MIN:
+                    view_rows.append(view_row)
+        return view_rows
 
 cdef extern from "columnw.h":
     cdef cppclass CColumn "ColumnW":

@@ -56,6 +56,14 @@
     background-image: url('../../assets/menu-variable-insert.svg');
 }
 
+.jmv-ribbon-button[data-name=sort] > .jmv-ribbon-button-icon {
+    background-image: url('../../assets/menu-sort.svg');
+}
+
+.jmv-ribbon-button[data-name=search] > .jmv-ribbon-button-icon {
+    background-image: url('../../assets/menu-search.svg');
+}
+
 .jmv-ribbon-button[data-name=insertrow] > .jmv-ribbon-button-icon {
     background-image: url('../../assets/menu-row-insert.svg');
 }
