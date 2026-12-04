@@ -6,6 +6,7 @@
 #define DATASETW_H
 
 #include <string>
+#include <vector>
 
 #include "dataset.h"
 #include "memorymapw.h"
@@ -16,6 +17,7 @@ class ColumnW;
 class DataSetW : public DataSet
 {
 public:
+    std::vector<int> countLevels(int columnId, bool exFiltered, const std::string &search, const std::vector<int> &searchColumnIds, bool searchWhole, const std::vector<int> &termIds, const std::vector<std::string> &termTexts, const std::vector<bool> &termWhole, const std::vector<bool> &termPick, const std::vector<std::vector<std::string>> &termLabels, const std::vector<bool> &termMissing);
 
     static DataSetW *create(MemoryMapW *mm);
     static DataSetW *retrieve(MemoryMapW *mm);
@@ -28,11 +30,15 @@ public:
     void deleteColumns(int rowStart, int rowEnd);
     void setRowCount(size_t count);
     void refreshFilterState();
+    bool refreshViewOrder(const std::vector<int> &columnIds, const std::vector<bool> &descending, bool exFiltered, const std::string &search, const std::vector<int> &searchColumnIds, bool searchWhole, const std::vector<int> &termIds, const std::vector<std::string> &termTexts, const std::vector<bool> &termWhole, const std::vector<bool> &termPick, const std::vector<std::vector<std::string>> &termLabels, const std::vector<bool> &termMissing);
+    bool updateViewOrder(bool exFiltered, const std::string &search, const std::vector<int> &searchColumnIds, bool searchWhole, const std::vector<int> &termIds, const std::vector<std::string> &termTexts, const std::vector<bool> &termWhole, const std::vector<bool> &termPick, const std::vector<std::vector<std::string>> &termLabels, const std::vector<bool> &termMissing);
+    bool isViewOrderSorted(const std::vector<int> &columnIds, const std::vector<bool> &descending);
 
     ColumnW operator[](int index);
     ColumnW operator[](const char *name);
     ColumnW getColumnById(int id);
-    ColumnW indices();
+    ColumnW viewOrder();
+    ColumnW viewLookup();
 
     bool hasWeights();
     int weights();
@@ -51,6 +57,12 @@ protected:
 
     DataSetW(MemoryMapW *memoryMap);
     static void initColumn(MemoryMapW *mm, ColumnStruct *&column);
+    static ColumnStruct *createIndexColumn(DataSetW *ds, MemoryMapW *mm);
+
+    std::vector<std::vector<double> > sortKeys(const std::vector<int> &columnIds, const std::vector<bool> &descending);
+    bool setViewOrder(const std::vector<int> &rows);
+    std::vector<char> searchRows(const std::string &search, const std::vector<int> &columnIds, bool whole);
+    std::vector<char> matchRows(const std::string &search, const std::vector<int> &searchColumnIds, bool searchWhole, const std::vector<int> &termIds, const std::vector<std::string> &termTexts, const std::vector<bool> &termWhole, const std::vector<bool> &termPick, const std::vector<std::vector<std::string>> &termLabels, const std::vector<bool> &termMissing);
 
 private:
 
