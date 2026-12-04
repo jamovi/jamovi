@@ -74,6 +74,11 @@ export class DataTab extends RibbonTab {
                     ]}),
                     new RibbonButton({ title: _('Delete'), ariaLabel: _('Delete selected rows'), name: 'delRow', keyTipKey: 'rd', keyTipPosition: { x: '25%', y: '75%' } }),
                 ]})
+            ]}),
+            new RibbonSeparator(),
+            new RibbonGroup({ title: _('View'), items: [
+                new RibbonButton({ title: _('Search'), ariaLabel: _('Search the data'), name: 'search', margin: 'large', size: 'large', keyTipKey: 'e', keyTipPosition: { x: '50%', y: '90%' } }),
+                new RibbonButton({ title: _('Sort'), ariaLabel: _('Sort by the selected variables'), name: 'sort', margin: 'large', size: 'large', keyTipKey: 'o', keyTipPosition: { x: '50%', y: '90%' } }),
             ]})
         ];
     }
