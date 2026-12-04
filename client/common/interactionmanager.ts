@@ -22,6 +22,7 @@ export type {
     FocusLoop,
     FocusLoopDeactivateCause,
     IFocusLoopDeactivateOptions,
+    IFocusLoopDeactivateEvent,
 } from './interactionmanager/focustype';
 export type {
     IKeyTipActionEvent,
@@ -338,6 +339,14 @@ export class InteractionManager extends EventEmitter {
      */
     getMode(): FocusMode {
         return this.modes.getMode();
+    }
+
+    /**
+     * Whether the user is navigating with the keyboard (the keyboard,
+     * accessible and KeyTips modes).
+     */
+    inKeyboardMode(): boolean {
+        return this.modes.inKeyboardMode();
     }
 
     /**
