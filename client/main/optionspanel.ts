@@ -525,6 +525,11 @@ class OptionsPanel {
         resource.removeAllListeners("frameReady");
     }
 
+    /** the window of the options showing, if any */
+    frameWindow(): Window | null {
+        return this._currentResources?.frame.contentWindow ?? null;
+    }
+
     hideOptions(clearSelected?: boolean) {
         if (clearSelected === undefined)
             clearSelected = true;

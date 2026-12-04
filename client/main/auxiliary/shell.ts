@@ -30,19 +30,19 @@ export default class AuxShell {
     resizeStartX = 0;
     resizeStartWidth = this.width;
     defaultTitle = '';
-    lastInternalPointerDownAt = 0;
-    // the element focus returns to when the panel is closed with Escape
+    // the element focus returns to when the panel is closed by its own
+    // controls (its close button) with focus inside it
     exitTarget: HTMLElement | null = null;
+    // the panel is closing because its focus loop was left, which decides
+    // where focus goes
+    leavingLoop = false;
     // cancels a focus that's waiting for the panel to finish showing
     cancelPendingFocus: (() => void) | null = null;
-    private markInternalPointerDown: () => void;
-    private handleDocumentPointerDown: (event: PointerEvent) => void;
-    private handlePanelFocusOut: () => void;
-    private handlePanelKeyDown: (event: KeyboardEvent) => void;
     private handleToolbarKeyDown: (event: KeyboardEvent) => void;
     private handleToolbarContextMenu: (event: MouseEvent) => void;
     private handleToolbarMouseDown: (event: MouseEvent) => void;
     private handleLoopDeactivate: (event: IFocusLoopDeactivateEvent) => void;
+    private handleToolbarLoopDeactivate: (event: IFocusLoopDeactivateEvent) => void;
 
     constructor(splitPanel: SplitPanel, views: AuxView[], options: { reorderable?: boolean } = {}) {
         this.splitPanel = splitPanel;
@@ -67,25 +67,20 @@ export default class AuxShell {
         this.panel.onResizeEnd = event => this.handleResizeEnd(event);
         this.panel.onResizeKey = event => this.handleResizeKey(event);
 
-        // in the keyboard focus modes, Escape deactivates the panel's loop
-        // and FocusLoop returns focus to the exit selector, the panel itself
-        // then only needs closing (when it's an overlay)
-        this.handleLoopDeactivate = event => {
-            if (event.reason === 'programmatic')
-                this.closeOverlay();
-        };
+        // The overlay is open while the panel's focus loop is. That loop is
+        // nested in the toolbar's (its exit target is the view's toolbar
+        // button), and a menu opened from either is nested in them too, so
+        // the interaction manager keeps it open while focus and clicks stay
+        // among them, and closes it on Escape (focus goes to the view's
+        // toolbar button), a click outside them (focus goes where the click
+        // puts it, or the default control), or focus moving outside them.
+        this.panel.loop.closeOnPointerOutside = true;
+        this.toolbar.loop.closeOnPointerOutside = true;
+
+        this.handleLoopDeactivate = () => this.leaveLoop();
         this.panel.loop.on('deactivate', this.handleLoopDeactivate);
-
-        // keyboard navigation (and so exitKeys) isn't active in the default
-        // focus mode, so Escape is handled here instead
-        this.handlePanelKeyDown = event => {
-            if (event.code !== 'Escape' || event.defaultPrevented || interactionManager.getMode() !== 'default')
-                return;
-
-            event.preventDefault();
-            this.exitPanel();
-        };
-        this.panel.element.addEventListener('keydown', this.handlePanelKeyDown);
+        this.handleToolbarLoopDeactivate = () => this.leaveLoop();
+        this.toolbar.loop.on('deactivate', this.handleToolbarLoopDeactivate);
 
         this.handleToolbarKeyDown = event => {
             if (event.code === 'Escape' && this.presentation === 'overlay')
@@ -104,41 +99,18 @@ export default class AuxShell {
         };
         this.toolbar.element.addEventListener('mousedown', this.handleToolbarMouseDown);
 
-        this.markInternalPointerDown = () => {
-            this.lastInternalPointerDownAt = Date.now();
-        };
-        this.panel.element.addEventListener('pointerdown', this.markInternalPointerDown, true);
-        this.toolbar.element.addEventListener('pointerdown', this.markInternalPointerDown, true);
+    }
 
-        this.handleDocumentPointerDown = event => {
-            const target = event.target as Node;
-            if (this.presentation === 'overlay' && ! this.panel.contains(target) && ! this.toolbar.contains(target) && ! ContextMenu.el.contains(target))
-                this.closeOverlay();
-        };
-        document.addEventListener('pointerdown', this.handleDocumentPointerDown, true);
-
-        this.handlePanelFocusOut = () => {
-            setTimeout(() => {
-                if (this.presentation !== 'overlay')
-                    return;
-
-                const activeElement = document.activeElement;
-                if (activeElement && (this.panel.contains(activeElement) || this.toolbar.contains(activeElement) || ContextMenu.el.contains(activeElement)))
-                    return;
-
-                // focus was lost rather than moved, i.e. the focused control
-                // was removed when a view re-rendered. clicks outside the
-                // panel are handled by the document pointerdown listener
-                if (activeElement === null || activeElement === document.body)
-                    return;
-
-                if (Date.now() - this.lastInternalPointerDownAt < 150)
-                    return;
-
-                this.closeOverlay();
-            }, 0);
-        };
-        this.panel.element.addEventListener('focusout', this.handlePanelFocusOut);
+    // the panel's loop, or the toolbar's, has closed: so does the overlay,
+    // leaving focus where the interaction manager put it
+    leaveLoop() {
+        this.leavingLoop = true;
+        try {
+            this.closeOverlay();
+        }
+        finally {
+            this.leavingLoop = false;
+        }
     }
 
     mount() {
@@ -233,20 +205,14 @@ export default class AuxShell {
     getExitTarget(): HTMLElement | null {
         if (this.exitTarget !== null && this.exitTarget.isConnected)
             return this.exitTarget;
+        return this.getViewButton();
+    }
+
+    // the view's toolbar button
+    getViewButton(): HTMLElement | null {
         if (this.activeView !== null)
             return this.toolbar.buttons.get(this.activeView) || null;
         return null;
-    }
-
-    exitPanel() {
-        if (this.presentation === 'hidden')
-            return;
-
-        const exitTarget = this.getExitTarget();
-        if (this.presentation === 'overlay')
-            this.setState(this.activeView, 'hidden');
-        else
-            exitTarget?.focus();
     }
 
     notifyLayoutChange(containerSpaceChanged: boolean) {
@@ -273,8 +239,10 @@ export default class AuxShell {
                 : null;
         }
 
-        // the panel is about to be hidden, so focus inside it would be lost
-        const restoreFocus = presentation === 'hidden'
+        // the panel is about to be hidden, so focus inside it would be lost.
+        // when its loop is being left, the loop decides where it goes
+        const restoreFocus = ! this.leavingLoop
+            && presentation === 'hidden'
             && previousPresentation !== 'hidden'
             && document.activeElement !== null
             && this.panel.contains(document.activeElement);
@@ -329,6 +297,11 @@ export default class AuxShell {
         if (exitTarget !== null)
             exitTarget.focus();
 
+        // hidden with focus outside it (on the toolbar, say), its loop can
+        // still be open, nested under the toolbar's
+        if (presentation === 'hidden' && this.panel.loop.state === 'active' && (document.activeElement === null || ! this.panel.contains(document.activeElement)))
+            this.panel.loop.deactivate({ source: 'focus-transfer' });
+
         if (presentation !== 'hidden') {
             this.focusWhenShown(() => {
                 if (nextShownView !== null)
@@ -337,10 +310,11 @@ export default class AuxShell {
                     this.panel.focus();
 
                 // focus is now in the panel, so this only updates where
-                // focus returns to when the panel is exited
-                const exitTarget = this.getExitTarget();
-                if (exitTarget !== null && this.panel.contains(document.activeElement))
-                    this.panel.loop.activate({ exitSelector: exitTarget });
+                // focus goes when the panel is left with Escape: the view's
+                // toolbar button
+                const viewButton = this.getViewButton();
+                if (viewButton !== null && this.panel.contains(document.activeElement))
+                    this.panel.loop.activate({ exitSelector: viewButton });
             });
         }
         else {
@@ -494,15 +468,11 @@ export default class AuxShell {
 
     dispose() {
         this.setState(this.activeView, 'hidden');
-        this.panel.element.removeEventListener('pointerdown', this.markInternalPointerDown, true);
-        this.toolbar.element.removeEventListener('pointerdown', this.markInternalPointerDown, true);
-        this.panel.element.removeEventListener('focusout', this.handlePanelFocusOut);
-        this.panel.element.removeEventListener('keydown', this.handlePanelKeyDown);
         this.toolbar.element.removeEventListener('keydown', this.handleToolbarKeyDown);
         this.toolbar.element.removeEventListener('contextmenu', this.handleToolbarContextMenu);
         this.toolbar.element.removeEventListener('mousedown', this.handleToolbarMouseDown);
         this.panel.loop.off('deactivate', this.handleLoopDeactivate);
-        document.removeEventListener('pointerdown', this.handleDocumentPointerDown, true);
+        this.toolbar.loop.off('deactivate', this.handleToolbarLoopDeactivate);
 
         for (const view of this.views)
             view.dispose();
