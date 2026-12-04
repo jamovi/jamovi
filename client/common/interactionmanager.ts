@@ -377,12 +377,12 @@ export class InteractionManager extends EventEmitter {
         item.addEventListener('mouseleave', clearTimer);
     }
 
-    private processKeyInActiveModal(keyObj: KeyPressType): boolean {
+    private processKeyInActiveModal(keyObj: KeyPressType, typing = false): boolean {
         if (this.messageRouter.isFromBroadcast() && !this.windowBridge.isMainWindow)
             return false;
 
         const modalId = this.lifecycle.activeModal ? this.lifecycle.activeModal.modalId : -1;
-        return this.shortcuts.processKey(keyObj, modalId);
+        return this.shortcuts.processKey(keyObj, modalId, typing);
     }
 
     /**

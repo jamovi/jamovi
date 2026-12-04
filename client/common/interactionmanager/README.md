@@ -685,6 +685,21 @@ controller by passing the loop's modal id:
   const loop = interactionManager.registerLoop(dialog, { modal: true });
   shortcuts.register('Escape', () => closeDialog(), 'Close dialog', true, loop.modalId);
 
+Shortcuts while a text box has focus:
+
+A combination with Ctrl (or Cmd) or Alt, and a function key, works as a
+shortcut even while a text box has focus, except the combinations a text box
+uses for editing (Ctrl+A/C/V/X/Z/Y, Ctrl+Shift+Z/V, Ctrl or Alt with the
+arrows, Ctrl+Home/End, Ctrl or Alt with Backspace/Delete). These are caught
+on the way down (a capture listener on window), so the focused control
+neither types them nor can stop them with stopPropagation(). Plain keys,
+such as Escape, Enter and the arrows, stay with the text box, and reach the
+shortcuts only as before, from outside one.
+
+To keep a shortcut from working while typing, pass whileTyping as false:
+
+  shortcuts.register('Ctrl+KeyK', () => open(), 'Open', true, -1, false);
+
 
 Active Loop Reactivation
 --------------------

@@ -5,6 +5,7 @@ export type KeyPressInfo = {
     description: string;
     modalId: number;
     modalSpecific: boolean;
+    whileTyping: boolean;
 };
 
 export type KeyPressType = {
@@ -74,7 +75,13 @@ export class ShortcutRegistry {
         return !!this.mainWindowCommandDescriptions && this.keyObjToKeyPath(keyObj) in this.mainWindowCommandDescriptions;
     }
 
-    register(keyPath: string, handle: () => void | boolean, description: string, modalSpecific = true, modalId = -1): void {
+    /**
+     * whileTyping: whether the shortcut also works while a text box has
+     * focus. Only a combination with Ctrl or Alt, or a function key, can
+     * (see GlobalKeyboardCommandController.worksWhileTyping); others are
+     * left to the text box whatever this says.
+     */
+    register(keyPath: string, handle: () => void | boolean, description: string, modalSpecific = true, modalId = -1, whileTyping = true): void {
         const keyObj = this.keyPathToKeyObj(keyPath);
         keyPath = this.keyObjToKeyPath(keyObj);
 
@@ -89,7 +96,7 @@ export class ShortcutRegistry {
         const altHandles = this.ensureBranch(ctrlHandles, keyObj.altKey ? 'Alt' : '-');
         const shiftHandles = this.ensureBranch(altHandles, keyObj.shiftKey ? 'Shift' : '-');
 
-        shiftHandles[keyObj.key] = { handle, description, modalId, modalSpecific };
+        shiftHandles[keyObj.key] = { handle, description, modalId, modalSpecific, whileTyping };
 
         if (this.windowBridge.isMainWindow)
             this.updateBaseKeyPaths();
@@ -126,12 +133,14 @@ export class ShortcutRegistry {
         return list.join('+');
     }
 
-    processKey(keyObj: KeyPressType, activeModalId: number): boolean {
+    processKey(keyObj: KeyPressType, activeModalId: number, typing = false): boolean {
         const ctrlHandles = this.handlers && this.handlers[keyObj.ctrlKey ? 'Ctrl' : '-'];
         const altHandles = ctrlHandles && ctrlHandles[keyObj.altKey ? 'Alt' : '-'];
         const shiftHandles = altHandles && altHandles[keyObj.shiftKey ? 'Shift' : '-'];
         const handleInfo = shiftHandles && shiftHandles[keyObj.key];
         if (!handleInfo)
+            return false;
+        if (typing && !handleInfo.whileTyping)
             return false;
 
         if (!handleInfo.modalSpecific || handleInfo.modalId === activeModalId)

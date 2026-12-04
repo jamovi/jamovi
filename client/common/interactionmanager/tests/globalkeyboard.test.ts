@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { GlobalKeyboardCommandController } from '../globalkeyboard';
+import { ShortcutRegistry } from '../shortcuts';
 
 function createController(allowsKeyPaths: boolean) {
     const modes = {
@@ -86,5 +87,119 @@ describe('GlobalKeyboardCommandController', () => {
 
         expect(up.preventDefault).not.toHaveBeenCalled();
         expect(modes.set).not.toHaveBeenCalled();
+    });
+
+    describe('shortcuts while a text box has focus', () => {
+
+        function createWithShortcuts(typing: boolean) {
+            const shortcuts = new ShortcutRegistry({ windowBridge: { isMainWindow: false, broadcast: vi.fn() } as any });
+            const controller = new GlobalKeyboardCommandController({
+                classifier: { activeElementIsEditableTextbox: () => typing } as any,
+                shortcuts,
+                lifecycle: { activeModalAllowsKeyPaths: () => true } as any,
+                modes: { getMode: vi.fn(() => 'default'), set: vi.fn(), getDefaultFocusControl: vi.fn(() => null) } as any,
+                keyTips: { clearCurrentPath: vi.fn(), appendKey: vi.fn() } as any,
+                windowBridge: { isMainWindow: true, broadcast: vi.fn() } as any,
+                processKeyInActiveModal: (keyObj, isTyping) => shortcuts.processKey(keyObj, -1, isTyping),
+            });
+            return { controller, shortcuts };
+        }
+
+        function keyEvent(code: string, mods: { ctrl?: boolean, alt?: boolean, shift?: boolean } = {}): KeyboardEvent {
+            return {
+                key: code, code,
+                keyCode: 0,
+                ctrlKey: !!mods.ctrl, metaKey: false, altKey: !!mods.alt, shiftKey: !!mods.shift,
+                preventDefault: vi.fn(),
+                stopPropagation: vi.fn(),
+            } as unknown as KeyboardEvent;
+        }
+
+        it('runs a Ctrl combination on the way down, and only once', () => {
+            const { controller, shortcuts } = createWithShortcuts(true);
+            const save = vi.fn();
+            shortcuts.register('Ctrl+KeyS', save, 'Save');
+            const event = keyEvent('KeyS', { ctrl: true });
+
+            controller['handleEarlyShortcutKeyDown'](event);
+            controller['handleBrowserKeyDown'](event);
+
+            expect(save).toHaveBeenCalledTimes(1);
+            expect(event.preventDefault).toHaveBeenCalled();
+        });
+
+        it('runs Alt combinations and function keys from a text box', () => {
+            const { controller, shortcuts } = createWithShortcuts(true);
+            const spreadsheet = vi.fn();
+            const restart = vi.fn();
+            shortcuts.register('Alt+KeyS', spreadsheet, 'Spreadsheet');
+            shortcuts.register('F9', restart, 'Restart', false);
+
+            controller['handleEarlyShortcutKeyDown'](keyEvent('KeyS', { alt: true }));
+            controller['handleEarlyShortcutKeyDown'](keyEvent('F9'));
+
+            expect(spreadsheet).toHaveBeenCalled();
+            expect(restart).toHaveBeenCalled();
+        });
+
+        it('leaves plain keys and text editing combinations to the text box', () => {
+            const { controller, shortcuts } = createWithShortcuts(true);
+            const escape = vi.fn();
+            const undo = vi.fn();
+            const back = vi.fn();
+            shortcuts.register('Escape', escape, 'Escape');
+            shortcuts.register('Ctrl+KeyZ', undo, 'Undo');
+            shortcuts.register('Alt+ArrowLeft', back, 'Back');
+
+            for (const event of [ keyEvent('Escape'), keyEvent('KeyZ', { ctrl: true }), keyEvent('ArrowLeft', { alt: true }) ]) {
+                controller['handleEarlyShortcutKeyDown'](event);
+                controller['handleBrowserKeyDown'](event);
+                expect(event.preventDefault).not.toHaveBeenCalled();
+            }
+
+            expect(escape).not.toHaveBeenCalled();
+            expect(undo).not.toHaveBeenCalled();
+            expect(back).not.toHaveBeenCalled();
+        });
+
+        it('leaves a shortcut registered not to work while typing to the text box', () => {
+            const { controller, shortcuts } = createWithShortcuts(true);
+            const handle = vi.fn();
+            shortcuts.register('Ctrl+KeyK', handle, 'Not while typing', true, -1, false);
+
+            controller['handleEarlyShortcutKeyDown'](keyEvent('KeyK', { ctrl: true }));
+
+            expect(handle).not.toHaveBeenCalled();
+        });
+
+        it('still runs shortcuts outside a text box as before', () => {
+            const { controller, shortcuts } = createWithShortcuts(false);
+            const escape = vi.fn();
+            const back = vi.fn();
+            shortcuts.register('Escape', escape, 'Escape');
+            shortcuts.register('Alt+ArrowLeft', back, 'Back');
+
+            for (const event of [ keyEvent('Escape'), keyEvent('ArrowLeft', { alt: true }) ]) {
+                controller['handleEarlyShortcutKeyDown'](event);
+                controller['handleBrowserKeyDown'](event);
+            }
+
+            expect(escape).toHaveBeenCalledTimes(1);
+            expect(back).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not open key tips when Alt is released after a handled Alt shortcut', () => {
+            const { controller, shortcuts } = createWithShortcuts(true);
+            shortcuts.register('Alt+KeyS', vi.fn(), 'Spreadsheet');
+            const modes = controller['modes'] as any;
+
+            controller['handleBrowserKeyDown']({ ...keyEvent('AltLeft', { alt: true }), key: 'Alt' } as unknown as KeyboardEvent);
+            const chord = keyEvent('KeyS', { alt: true });
+            controller['handleEarlyShortcutKeyDown'](chord);
+            const up = { ...keyEvent('AltLeft'), key: 'Alt' } as unknown as KeyboardEvent;
+            controller['handleBrowserKeyUp'](up);
+
+            expect(modes.set).not.toHaveBeenCalledWith('keyTips');
+        });
     });
 });
