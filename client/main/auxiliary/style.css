@@ -488,18 +488,35 @@ body[dir='rtl'] #main-view {
 }
 
 .aux-searchbox-clear {
+    position: relative;
     flex: 0 0 auto;
     width: 26px;
     align-self: stretch;
+    padding: 0;
     border: none;
     background: transparent;
     color: #888888;
-    font-size: 16px;
-    line-height: 1;
+}
+
+/* the cross is drawn, as a glyph's ink isn't centred in its line */
+.aux-searchbox-clear::before,
+.aux-searchbox-clear::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 10px;
+    height: 1.5px;
+    border-radius: 1px;
+    background: currentColor;
 }
 
 .aux-searchbox-clear::before {
-    content: '×';
+    transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.aux-searchbox-clear::after {
+    transform: translate(-50%, -50%) rotate(-45deg);
 }
 
 .aux-searchbox-clear:hover {

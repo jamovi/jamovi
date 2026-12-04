@@ -107,4 +107,26 @@ describe('FocusLoopRegistry', () => {
 
         expect(element.listeners.get('focus')).toEqual([]);
     });
+
+    it('registers the parts of a loop as part of it, and unregisters them with it', () => {
+        const registry = createLoopRegistry();
+        const element = new FakeElement('root');
+        const part = new FakeElement('part');
+
+        const loop = registry.register(element as unknown as HTMLElement, { level: 2, parts: [ part as unknown as HTMLElement ] });
+
+        expect(registry.findLoop(part as unknown as HTMLElement)).toBe(loop);
+        expect(part.classList.contains('menu-level')).toBe(true);
+        expect(part.getAttribute('fl-level')).toBe('2');
+        expect(part.classList.contains('focus-listener')).toBe(true);
+        expect(loop.contains(part as unknown as Node)).toBe(true);
+
+        registry.unregister(element as unknown as HTMLElement);
+
+        expect(registry.findLoop(part as unknown as HTMLElement)).toBeUndefined();
+        expect(part.classList.contains('menu-level')).toBe(false);
+        expect(part.classList.contains('focus-listener')).toBe(false);
+        expect(part.listeners.get('keydown')).toEqual([]);
+    });
 });
+

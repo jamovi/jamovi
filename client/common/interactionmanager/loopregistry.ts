@@ -3,6 +3,8 @@ import type { IFocusLoopOptions, FocusLoopController } from './focustype';
 
 export type FocusLoopElementHandlers = {
     keyDown: (event: KeyboardEvent) => Promise<void>;
+    // on capture: the loop's exit keys, ahead of the controls in it
+    exitKeyDown: (event: KeyboardEvent) => void;
     mouseMove: (event: MouseEvent) => void;
 };
 
@@ -17,6 +19,7 @@ export class FocusLoopRegistry {
     private readonly findFocusableElement: (element: HTMLElement) => void;
     private handlers: FocusLoopElementHandlers | null = null;
     private loops = new WeakMap<HTMLElement, FocusLoop>();
+    private partOwners = new WeakMap<HTMLElement, FocusLoop>();
     private modalFocusHandlers = new WeakMap<HTMLElement, EventListener>();
     private inertBeforeRegister = new WeakMap<HTMLElement, boolean>();
 
@@ -29,8 +32,9 @@ export class FocusLoopRegistry {
         this.handlers = handlers;
     }
 
+    /** the loop registered on an element, as its root or one of its parts */
     findLoop(element: HTMLElement): FocusLoop | undefined {
-        return this.loops.get(element);
+        return this.loops.get(element) ?? this.partOwners.get(element);
     }
 
     static normalizeExitSelector(selector: string | WeakRef<HTMLElement> | HTMLElement): string | WeakRef<HTMLElement> {
@@ -70,21 +74,27 @@ export class FocusLoopRegistry {
         // must start unfocusable. Anything else would leave the invariant
         // unmet for exactly the window a closed loop sits waiting to be opened.
         if (loop.inertWhenInactive) {
-            this.inertBeforeRegister.set(element, element.hasAttribute('inert'));
+            for (const loopElement of loop.elements)
+                this.inertBeforeRegister.set(loopElement, loopElement.hasAttribute('inert'));
             this.blockInactiveFocus(loop);
         }
 
-        element.setAttribute('fl-level', loop.level.toString());
-        element.classList.add('menu-level');
-        if (loop.hoverFocus)
-            element.classList.add('hover-focus');
-
-        if (!element.closest('.focus-listener')) {
-            const handlers = this.requireElementHandlers();
-            element.addEventListener('keydown', handlers.keyDown);
+        for (const loopElement of loop.elements) {
+            if (loopElement !== element)
+                this.partOwners.set(loopElement, loop);
+            loopElement.setAttribute('fl-level', loop.level.toString());
+            loopElement.classList.add('menu-level');
             if (loop.hoverFocus)
-                element.addEventListener('mousemove', handlers.mouseMove);
-            element.classList.add('focus-listener');
+                loopElement.classList.add('hover-focus');
+
+            if (!loopElement.closest('.focus-listener')) {
+                const handlers = this.requireElementHandlers();
+                loopElement.addEventListener('keydown', handlers.keyDown);
+                loopElement.addEventListener('keydown', handlers.exitKeyDown, true);
+                if (loop.hoverFocus)
+                    loopElement.addEventListener('mousemove', handlers.mouseMove);
+                loopElement.classList.add('focus-listener');
+            }
         }
 
         return loop;
@@ -102,6 +112,7 @@ export class FocusLoopRegistry {
         this.readBooleanOption(element, options, 'allowKeyPaths', 'fl-allowKeyPaths');
         this.readBooleanOption(element, options, 'needsDeactivate', 'fl-needsDeactivate');
         this.readBooleanOption(element, options, 'inertWhenInactive', 'fl-inertWhenInactive');
+        this.readBooleanOption(element, options, 'closeOnPointerOutside', 'fl-closeOnPointerOutside');
 
         const exitSelector = this.readString(element, 'fl-exitSelector');
         if (exitSelector !== undefined)
@@ -155,24 +166,30 @@ export class FocusLoopRegistry {
         if (!loop)
             throw new Error('Element does not have a registered focus loop');
 
-        element.classList.remove('menu-level');
-        if (loop.hoverFocus)
-            element.classList.remove('hover-focus');
-
-        if (element.classList.contains('focus-listener')) {
-            const handlers = this.requireElementHandlers();
-            element.classList.remove('focus-listener');
-            element.removeEventListener('keydown', handlers.keyDown);
+        for (const loopElement of loop.elements) {
+            this.partOwners.delete(loopElement);
+            loopElement.classList.remove('menu-level');
             if (loop.hoverFocus)
-                element.removeEventListener('mousemove', handlers.mouseMove);
+                loopElement.classList.remove('hover-focus');
+
+            if (loopElement.classList.contains('focus-listener')) {
+                const handlers = this.requireElementHandlers();
+                loopElement.classList.remove('focus-listener');
+                loopElement.removeEventListener('keydown', handlers.keyDown);
+                loopElement.removeEventListener('keydown', handlers.exitKeyDown, true);
+                if (loop.hoverFocus)
+                    loopElement.removeEventListener('mousemove', handlers.mouseMove);
+            }
         }
 
         if (loop.inertWhenInactive) {
-            if (this.inertBeforeRegister.get(element))
-                element.setAttribute('inert', '');
-            else
-                element.removeAttribute('inert');
-            this.inertBeforeRegister.delete(element);
+            for (const loopElement of loop.elements) {
+                if (this.inertBeforeRegister.get(loopElement))
+                    loopElement.setAttribute('inert', '');
+                else
+                    loopElement.removeAttribute('inert');
+                this.inertBeforeRegister.delete(loopElement);
+            }
         }
 
         const modalFocusHandler = this.modalFocusHandlers.get(element);
@@ -196,12 +213,12 @@ export class FocusLoopRegistry {
      */
     blockInactiveFocus(loop: FocusLoop): void {
         if (loop.inertWhenInactive)
-            loop.element.setAttribute('inert', '');
+            loop.elements.forEach(element => element.setAttribute('inert', ''));
     }
 
     releaseInactiveFocus(loop: FocusLoop): void {
         if (loop.inertWhenInactive)
-            loop.element.removeAttribute('inert');
+            loop.elements.forEach(element => element.removeAttribute('inert'));
     }
 
     private convertElementExitSelector(loop: FocusLoop): void {
