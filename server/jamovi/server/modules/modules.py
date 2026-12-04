@@ -5,7 +5,10 @@ import logging
 import shutil
 import json
 from zipfile import ZipFile
+from asyncio import Lock
+from asyncio import shield
 from collections import namedtuple
+from typing import Callable
 from functools import lru_cache
 
 import yaml
@@ -147,7 +150,16 @@ class AnalysisMeta:
         self.menuTitle = ''
         self.menuSubtitle = ''
         self.addon_for: list | None = None
+        # the versions of its parent's interface an addon supports, None for
+        # any
+        self.addon_versions: tuple | None = None
+        # the version of the analysis' options and results names, as addons
+        # see them
+        self.interface_version = 1
         self.addons: list = []
+        # the addons which aren't run, as they don't support the analysis'
+        # interface version: (ns, name, versions)
+        self.skipped_addons: list = []
         self.in_menu = True
         self.defn: dict = {}
         self.translated = ''
@@ -204,6 +216,7 @@ class Modules:
         self._listeners = [ ]
         self._original: list | None = None
         self._read_task = None
+        self._install_lock = Lock()
 
     def get(self, name):
         for module in self._modules:
@@ -322,23 +335,44 @@ class Modules:
 
 
     def _attach_addons(self):
-        # fill in addons
-        modules_by_name = dict(map(lambda m: (m.name, m), self))
+        # fill in addons. a module installed twice (in the system's modules
+        # and the user's) is the first one read, as get() has it; the other
+        # neither adds addons (an analysis would have each addon twice) nor
+        # has them
+        modules_by_name = { }
+        for module in self:
+            modules_by_name.setdefault(module.name, module)
+        modules = list(modules_by_name.values())
 
         for module in self:
             for analysis in module.analyses:
                 del analysis.addons[:]
+                del analysis.skipped_addons[:]
 
-        for module in self:
+        for module in modules:
             for analysis in module.analyses:
                 if analysis.addon_for is not None:
                     try:
                         (ns, name) = analysis.addon_for
                         target_module = modules_by_name.get(ns)
                         target_analysis = next(iter(filter(lambda a: a.name == name, target_module.analyses)))
-                        target_analysis.addons.append((analysis.ns, analysis.name))
+                        # an addon which doesn't support the version of
+                        # the analysis installed isn't run, but the analysis
+                        # says so (see Analysis.skipped_addons)
+                        versions = analysis.addon_versions
+                        if versions is not None and target_analysis.interface_version not in versions:
+                            target_analysis.skipped_addons.append((analysis.ns, analysis.name, versions))
+                        else:
+                            target_analysis.addons.append((analysis.ns, analysis.name))
                     except Exception:
                         pass
+
+        for module in self:
+            for analysis in module.analyses:
+                analysis.addons.sort()
+                analysis.skipped_addons.sort()
+
+        self._notify_listeners({ 'type': 'addonsChanged' })
 
 
     async def _reread_installed(self):
@@ -393,25 +427,29 @@ class Modules:
 
     async def install_from_file(self, path, update: bool = False):
 
-        with ZipFile(path) as zip_file:
+        # installs are serialised, so that concurrent installs can't
+        # interleave their extraction and rereading of the module list
+        async with self._install_lock:
 
-            module_dir = os.path.join(Dirs.app_data_dir(), 'modules')
-            module_name = zip_file.namelist()[0].split('/')[0]
-            module_path = os.path.join(module_dir, module_name)
+            with ZipFile(path) as zip_file:
 
-            shutil.rmtree(module_path, ignore_errors=True)
-            zip_file.extractall(module_dir)
+                module_dir = os.path.join(Dirs.app_data_dir(), 'modules')
+                module_name = zip_file.namelist()[0].split('/')[0]
+                module_path = os.path.join(module_dir, module_name)
 
-        meta = self._read_module(module_path)
+                shutil.rmtree(module_path, ignore_errors=True)
+                zip_file.extractall(module_dir)
 
-        await self._reread_installed()
+            meta = self._read_module(module_path)
+
+            await self._reread_installed()
 
         if update:
             self._notify_listeners({ 'type': 'moduleUpdated', 'data': { 'name': meta.name }})
         self._notify_listeners({ 'type': 'modulesChanged' })
 
     @progress_stream
-    async def install(self, progress, path: str):
+    async def install(self, progress, path: str, on_extract: Callable[[], None] | None = None):
         if path.startswith(LIBRARY_ROOT):
             in_stream = Downloader.download(path)
             try:
@@ -422,7 +460,12 @@ class Modules:
                 in_stream.cancel()  # does nothing if it's done
             verify_jmo(path)
 
-        await self.install_from_file(path)
+        # an install can only be cancelled while it is downloading; once
+        # extraction begins it runs to completion, so it's shielded from
+        # cancellation, and the caller is told so it can refuse to cancel
+        if on_extract is not None:
+            on_extract()
+        await shield(self.install_from_file(path))
         return (1, 1)
 
     def __iter__(self):
@@ -506,9 +549,16 @@ class Modules:
                     analysis.menuSubgroup = analysis_defn['menuSubgroup']
                 if 'menuSubtitle' in analysis_defn and analysis_defn['menuSubtitle'] is not None:
                     analysis.menuSubtitle = analysis_defn['menuSubtitle']
+                if 'interfaceVersion' in analysis_defn:
+                    analysis.interface_version = int(analysis_defn['interfaceVersion'])
                 if 'addonFor' in analysis_defn:
                     analysis.in_menu = False
-                    analysis.addon_for = analysis_defn['addonFor'].split('::')
+                    addon_for = analysis_defn['addonFor']
+                    if isinstance(addon_for, dict):
+                        if 'versions' in addon_for:
+                            analysis.addon_versions = tuple(map(int, addon_for['versions']))
+                        addon_for = addon_for['analysis']
+                    analysis.addon_for = addon_for.split('::')
                 if 'hidden' in analysis_defn and analysis_defn['hidden'] is True:
                     analysis.in_menu = False
 

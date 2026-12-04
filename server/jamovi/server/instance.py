@@ -107,6 +107,8 @@ class Instance:
         self._project.analyses.weights_changed += self._on_weights_changed
 
         self._session.modules.add_listener(self._module_event)
+        self._module_tasks = set()
+        self._module_install_tasks = { }
 
         handler = Instance.LogHandler(self)
         handler.setLevel('DEBUG')
@@ -297,6 +299,8 @@ class Instance:
 
     def close(self):
         self._session.modules.remove_listener(self._module_event)
+        for task in list(self._module_tasks):
+            task.cancel()
         self._controllers = { }
         self._project.close()
 
@@ -389,9 +393,12 @@ class Instance:
             changed = set(map(lambda x: x.name, dataset))
 
         for analysis in self._project.analyses:
-            using = analysis.get_using()
+            # an addon is only sent the variables its parent uses (see
+            # Options.addon_pb()), so a change to a variable only an addon
+            # uses changes nothing. it's still renamed in the addon's options
+            using = analysis.get_using(include_addons=False)
             using_and_changed = using & changed
-            if not using.isdisjoint(renamed):
+            if not analysis.get_using().isdisjoint(renamed):
                 analysis.notify_changes(using_and_changed, renamed)
             elif using_and_changed:
                 analysis.notify_changes(using_and_changed)
@@ -564,6 +571,8 @@ class Instance:
                     column_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('REMOVE')
 
             if self._coms is not None and response is not None:
+                dataset.invalidate_view_order(rebuild=False)
+                response.viewOrderChanged = dataset.refresh_view_order()
                 controller.populate_schema_info(None, response)
                 # the client takes its undo state from every DataSetRR
                 response.changesCount = controller.mod_tracker.count
@@ -1398,7 +1407,8 @@ class Instance:
                     analysis_to_delete.reset_options(request.revision)
                     self._coms.send(analysis_to_delete.results, self._instance_id, request, True)
             else:
-                analysis.set_options(request.options, request.changed, request.revision, request.enabled)
+                analysis.set_options(request.options, request.changed, request.revision, request.enabled,
+                                     remove_addons=request.removeAddons)
                 self._coms.send(None, self._instance_id, request, True)
         else:  # create analysis
             try:
@@ -1447,6 +1457,7 @@ class Instance:
                         response.instanceId = self.id
                         response.analysisId = analysis.id
                         response.options.ParseFromString(analysis.options.as_bytes())
+                        analysis.write_addons_pb(response)
                         response.index = request.index
                         response.status = jcoms.AnalysisStatus.Value('ANALYSIS_NONE')
                         self._coms.send(response, self._instance_id, request, True)
@@ -1512,6 +1523,7 @@ class Instance:
                 # analysis.results is read from a file, and can't be trusted
                 analysis_pb.enabled = analysis.enabled
                 analysis_pb.arbitraryCode = analysis.arbitrary_code
+                analysis.write_addons_pb(analysis_pb)
 
         self._coms.send(response, self._instance_id, request)
 
@@ -1524,18 +1536,36 @@ class Instance:
                 if self._perms.library.addRemove is False:
                     raise PermissionError()
 
-                try:
-                    stream = modules.install(request.path)
-                    async for progress in stream:
-                        self._coms.send(None, self._instance_id, request, complete=False, progress=progress)
-                    await stream
-
-                    self._coms.send(None, self._instance_id, request)
-                    self._session.notify_global_changes()
-                except Exception as e:
-                    log.exception(e)
+                if request.path in self._module_install_tasks:
                     if self._coms is not None:
-                        self._coms.send_error(_('Unable to install module'), str(e), self._instance_id, request)
+                        self._coms.send_error(_('Unable to install module'), _('This module is already being installed'), self._instance_id, request)
+                    return
+
+                install = { 'request': request, 'cancellable': True }
+                task = create_task(self._install_module(install))
+                install['task'] = task
+                self._module_tasks.add(task)
+                task.add_done_callback(self._module_tasks.discard)
+                self._module_install_tasks[request.path] = install
+                task.add_done_callback(lambda f, path=request.path: self._module_install_tasks.pop(path, None))
+
+            elif request.command == jcoms.ModuleRR.ModuleCommand.Value('CANCEL_INSTALL'):
+                install = self._module_install_tasks.get(request.path)
+                if install is not None:
+                    if not install['cancellable']:
+                        # the download has finished and the module is being
+                        # extracted, which can't be safely interrupted
+                        if self._coms is not None:
+                            self._coms.send_error(_('Unable to cancel install'), _('The module is already being installed'), self._instance_id, request)
+                        return
+
+                    del self._module_install_tasks[request.path]
+                    install['task'].cancel()
+                    if self._coms is not None:
+                        self._coms.send_error(_('Module installation cancelled'), None, self._instance_id, install['request'])
+
+                if self._coms is not None:
+                    self._coms.send(None, self._instance_id, request)
 
             elif request.command == jcoms.ModuleRR.ModuleCommand.Value('UNINSTALL'):
                 if self._perms.library.addRemove is False:
@@ -1566,6 +1596,33 @@ class Instance:
         except PermissionError as e:
             if self._coms is not None:
                 self._coms.send_error(_('Unable to perform request'), str(e), self._instance_id, request)
+
+    async def _install_module(self, install):
+        modules = self._session.modules
+        request = install['request']
+        stream = None
+
+        def on_extract():
+            install['cancellable'] = False
+
+        try:
+            stream = modules.install(request.path, on_extract)
+            async for progress in stream:
+                if self._coms is not None:
+                    self._coms.send(None, self._instance_id, request, complete=False, progress=progress)
+            await stream  # raises if the install failed
+
+            if self._coms is not None:
+                self._coms.send(None, self._instance_id, request)
+            self._session.notify_global_changes()
+        except asyncio.CancelledError:
+            if stream is not None:
+                stream.cancel()
+            raise
+        except Exception as e:
+            log.exception(e)
+            if self._coms is not None:
+                self._coms.send_error(_('Unable to install module'), str(e), self._instance_id, request)
 
     def _set_module_visibility(self, name, value):
         modules = self._session.modules
@@ -1779,6 +1836,10 @@ class Instance:
             analysis_pb.menuTitle = analysis.menuTitle
             analysis_pb.menuSubtitle = analysis.menuSubtitle
             analysis_pb.category = analysis.category
+            for (addon_ns, addon_name) in analysis.addons:
+                addon_pb = analysis_pb.addons.add()
+                addon_pb.ns = addon_ns
+                addon_pb.name = addon_name
 
 
     def terminate(self, message, cause=''):

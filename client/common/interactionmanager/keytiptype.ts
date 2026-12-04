@@ -7,6 +7,12 @@ export interface IKeyTipUpdateOptions {
     keyCount?: number;
     lastActionableKeyTip?: KeyTipToken;
     append?: string;
+    /**
+     * the key that made the path: cancelled as soon as it's known to be a
+     * KeyTip's, before any action runs, as one that moves focus into a text
+     * box would otherwise have the key typed into it
+     */
+    keyEvent?: KeyboardEvent;
 }
 
 export interface IKeyTipActionEvent {

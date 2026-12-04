@@ -130,6 +130,27 @@ export interface Column {
     outputAnalysisId: number;
 }
 
+export interface SortKey {
+    columnId: number,
+    descending: boolean
+}
+
+export interface ViewSearch {
+    text: string,  // empty for no search
+    columnIds: number[],  // none searches every column
+    whole: boolean,  // the whole cell must match
+    matches?: number,
+    terms?: SearchTerm[]  // one per column; a row must match every one
+}
+
+export interface SearchTerm {
+    columnId: number,
+    text: string,
+    whole: boolean,
+    labels?: string[],  // a level list: the ticked levels' labels
+    missing?: boolean  // and whether rows with no value match
+}
+
 export interface Viewport {
     top: number;
     bottom: number;
@@ -161,7 +182,10 @@ interface DataSetModelData {
     deletedRowCount: number,
     addedRowCount: number,
     editedCellCount: number,
-    rowCountExFiltered: number
+    rowCountExFiltered: number,
+    sortKeys: SortKey[],
+    sortStale: boolean,
+    search: ViewSearch
 }
 
 class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
@@ -286,7 +310,10 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
             deletedRowCount: 0,
             addedRowCount: 0,
             editedCellCount: 0,
-            rowCountExFiltered: 0
+            rowCountExFiltered: 0,
+            sortKeys: [ ],
+            sortStale: false,
+            search: { text: '', columnIds: [ ], whole: false, matches: 0, terms: [ ] }
         }, extra) as M);
     }
 
@@ -319,10 +346,110 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
     }
 
     visibleRowCount(): number {
-        if (this.get('filtersVisible'))
+        if (this.isSearching())
+            return this.attributes.search.matches;
+        else if (this.get('filtersVisible'))
             return this.get('rowCount');
         else
             return this.get('rowCountExFiltered');
+    }
+
+    isSorted(): boolean {
+        // searching reorders the rows displayed too
+        return this.attributes.sortKeys.length > 0 || this.isSearching();
+    }
+
+    isSearching(): boolean {
+        return this.attributes.search.text !== '' || (this.attributes.search.terms ?? [ ]).length > 0;
+    }
+
+    _readSearchPB(searchPB: any): ViewSearch {
+        let terms = (searchPB?.terms ?? [ ]).map(term => term.levels
+            ? { columnId: term.columnId, text: term.text, whole: term.whole, labels: [ ...term.labels ], missing: term.missing }
+            : { columnId: term.columnId, text: term.text, whole: term.whole });
+        let matches = searchPB?.matches ?? 0;
+        if ( ! searchPB || ! searchPB.text)
+            return { text: '', columnIds: [ ], whole: false, matches, terms };
+        return { text: searchPB.text, columnIds: [ ...searchPB.columnIds ], whole: searchPB.whole, matches, terms };
+    }
+
+    _setSearch(search: ViewSearch) {
+        let current = this.attributes.search;
+        if (current.text === search.text && current.whole === search.whole && current.matches === search.matches && JSON.stringify(current.terms ?? [ ]) === JSON.stringify(search.terms ?? [ ])
+                && current.columnIds.length === search.columnIds.length && current.columnIds.every((id, i) => id === search.columnIds[i]))
+            return;
+        this.set('search', search);
+    }
+
+    countLevels(columnId: number): Promise<{ counts: number[], missing: number }> {
+        // a level column's counts within every search but its own
+        let coms = this.attributes.coms!;
+        let datasetPB = new coms.Messages.DataSetRR();
+        datasetPB.op = coms.Messages.GetSet.GET;
+        datasetPB.schema = new coms.Messages.DataSetSchema();
+        datasetPB.schema.search = new coms.Messages.DataSetSchema.ViewSearch();
+        datasetPB.schema.search.countLevels = true;
+        datasetPB.schema.search.countColumnId = columnId;
+
+        let request = new coms.Messages.ComsMessage();
+        request.payload = datasetPB.toArrayBuffer();
+        request.payloadType = 'DataSetRR';
+        request.instanceId = this.attributes.instanceId;
+
+        return coms.send(request).then(response => {
+            let search = coms.Messages.DataSetRR.decode(response.payload).schema?.search;
+            return { counts: [ ...(search?.levelCounts ?? [ ]) ], missing: search?.missingCount ?? 0 };
+        });
+    }
+
+    setSearch(search: ViewSearch) {
+        let coms = this.attributes.coms;
+
+        let datasetPB = new coms.Messages.DataSetRR();
+        datasetPB.op = coms.Messages.GetSet.SET;
+        datasetPB.noUndo = true;
+        datasetPB.incSchema = true;
+        datasetPB.schema = new coms.Messages.DataSetSchema();
+        datasetPB.schema.filtersVisible = this.get('filtersVisible');
+        datasetPB.schema.search = new coms.Messages.DataSetSchema.ViewSearch();
+        datasetPB.schema.search.text = search.text;
+        datasetPB.schema.search.columnIds = search.columnIds;
+        datasetPB.schema.search.whole = search.whole;
+        datasetPB.schema.search.terms = (search.terms ?? this.attributes.search.terms ?? [ ]).map(term => {
+            let termPB = new coms.Messages.DataSetSchema.ViewSearch.Term();
+            termPB.columnId = term.columnId;
+            termPB.text = term.text;
+            termPB.whole = term.whole;
+            if (term.labels) {
+                termPB.levels = true;
+                termPB.labels = term.labels;
+                termPB.missing = term.missing ?? false;
+            }
+            return termPB;
+        });
+
+        let request = new coms.Messages.ComsMessage();
+        request.payload = datasetPB.toArrayBuffer();
+        request.payloadType = 'DataSetRR';
+        request.instanceId = this.attributes.instanceId;
+
+        return coms.send(request).then(response => {
+            let datasetPB = coms.Messages.DataSetRR.decode(response.payload);
+            this._processDatasetRR(datasetPB);
+        });
+    }
+
+    _readSortPB(sortPB: any): SortKey[] {
+        if ( ! sortPB)
+            return [ ];
+        return sortPB.keys.map((keyPB: any) => ({ columnId: keyPB.columnId, descending: keyPB.descending }));
+    }
+
+    _setSortKeys(sortKeys: SortKey[]) {
+        let current = this.attributes.sortKeys;
+        if (current.length === sortKeys.length && current.every((key, i) => key.columnId === sortKeys[i].columnId && key.descending === sortKeys[i].descending))
+            return;
+        this.set('sortKeys', sortKeys);
     }
 
     clearEditingVar() {
@@ -394,6 +521,9 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
             this.attributes.editedCellCount = infoPB.schema.editedCellCount;
             this.attributes.rowCountExFiltered = infoPB.schema.rowCountExFiltered;
             this.attributes.filtersVisible = infoPB.schema.filtersVisible;
+            this.attributes.sortKeys = this._readSortPB(infoPB.schema.sort);
+            this.attributes.sortStale = !! infoPB.schema.sort?.stale;
+            this.attributes.search = this._readSearchPB(infoPB.schema.search);
 
             let removedRowRanges = new Array(infoPB.schema.removedRowRanges.length);
             for (let i = 0; i < removedRowRanges.length; i++) {
@@ -623,6 +753,39 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
         datasetPB.schema = new coms.Messages.DataSetSchema();
         let setTo = ! this.get('filtersVisible');
         datasetPB.schema.filtersVisible = setTo;
+
+        let request = new coms.Messages.ComsMessage();
+        request.payload = datasetPB.toArrayBuffer();
+        request.payloadType = 'DataSetRR';
+        request.instanceId = this.attributes.instanceId;
+
+        return coms.send(request).then(response => {
+            let datasetPB = coms.Messages.DataSetRR.decode(response.payload);
+            this._processDatasetRR(datasetPB);
+        });
+    }
+
+    resort() {
+        return this.setSort(this.attributes.sortKeys, true);
+    }
+
+    setSort(sortKeys: SortKey[], noUndo = false) {
+
+        let coms = this.attributes.coms;
+
+        let datasetPB = new coms.Messages.DataSetRR();
+        datasetPB.op = coms.Messages.GetSet.SET;
+        datasetPB.noUndo = noUndo;
+        datasetPB.incSchema = true;
+        datasetPB.schema = new coms.Messages.DataSetSchema();
+        datasetPB.schema.filtersVisible = this.get('filtersVisible');
+        datasetPB.schema.sort = new coms.Messages.DataSetSchema.ViewSort();
+        for (let key of sortKeys) {
+            let keyPB = new coms.Messages.DataSetSchema.SortKey();
+            keyPB.columnId = key.columnId;
+            keyPB.descending = key.descending;
+            datasetPB.schema.sort.keys.push(keyPB);
+        }
 
         let request = new coms.Messages.ComsMessage();
         request.payload = datasetPB.toArrayBuffer();
@@ -1095,6 +1258,8 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
                 this.set('addedRowCount', datasetPB.schema.addedRowCount);
                 this.set('editedCellCount', datasetPB.schema.editedCellCount);
                 this.set('rowCountExFiltered', datasetPB.schema.rowCountExFiltered);
+                // before the view refreshes, as it sets the rows displayed
+                this._setSearch(this._readSearchPB(datasetPB.schema.search));
 
                 let removedRowRanges = new Array(datasetPB.schema.removedRowRanges.length);
                 for (let i = 0; i < removedRowRanges.length; i++) {
@@ -1229,7 +1394,7 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
             refresh = true;
         }
 
-        if (datasetPB.filtersChanged)
+        if (datasetPB.filtersChanged || datasetPB.viewOrderChanged)
             refresh = true;
 
         if (outputData.cellsChanged)
@@ -1237,6 +1402,13 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
 
         if (refresh)
             this.trigger('refreshView');
+
+        // last, as listeners expect the columns, rows and selection to be
+        // up to date (the sort changes when a sort column is deleted)
+        if (datasetPB.schema) {
+            this._setSortKeys(this._readSortPB(datasetPB.schema.sort));
+            this.set('sortStale', !! datasetPB.schema.sort?.stale);
+        }
 
         return outputData;
     }
