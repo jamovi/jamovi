@@ -19,6 +19,9 @@ export class FocusLoopEventController {
 
     installGlobalListeners(): void {
         window.addEventListener('pointerdown', event => this.handlePointerDown(event));
+        // on capture, so a control that stops the pointerdown still closes
+        // the loops it's outside of
+        window.addEventListener('pointerdown', event => this.lifecycle.reconcilePointerOutside(event.target as Node | null), true);
         window.addEventListener('focusin', event => this.handleFocusIn(event));
     }
 

@@ -46,6 +46,11 @@ export class FocusLoopLifecycle {
     private activeActivationOptions = new WeakMap<FocusLoop, FocusLoopActivationOptions>();
     private activeModalLoop: FocusLoop | null = null;
     private focusedLoop: FocusLoop | null = null;
+    // the loops now active, for closeOnPointerOutside
+    private readonly activeLoops = new Set<FocusLoop>();
+    // the loop each active loop is nested in, as it was when it activated
+    // (its exit target can be re-rendered away while it's open)
+    private parentLoops = new WeakMap<FocusLoop, FocusLoop>();
     private activatingLoops: FocusLoop[] = [];
     private pendingActivations = new WeakMap<FocusLoop, IFocusLoopActivateOptions>();
     private activationStabilizers = new WeakMap<FocusLoop, ReturnType<typeof setTimeout>>();
@@ -144,7 +149,7 @@ export class FocusLoopLifecycle {
 
         const activeElement = document.activeElement;
         if (activeElement && activeElement !== document.body) {
-            if (pending.sourceLoop && pending.sourceLoop.element.contains(activeElement))
+            if (pending.sourceLoop && pending.sourceLoop.contains(activeElement))
                 return;
 
             if (this.activeModalElement) {
@@ -154,6 +159,14 @@ export class FocusLoopLifecycle {
 
             this.resolveFocusOut(pending.target, activeElement);
             this.deactivateFocusedLoopIfFocusMovedOutside(activeElement);
+            return;
+        }
+
+        // the focused control was removed (its loop re-rendered) while its
+        // loop is still open: focus goes back into the loop
+        const source = pending.sourceLoop;
+        if (source && source.state === 'active' && (pending.target as Node | null)?.isConnected === false && source.element.isConnected) {
+            this.restoreFocusIntoLoop(source);
             return;
         }
 
@@ -219,7 +232,7 @@ export class FocusLoopLifecycle {
             return;
         }
 
-        if (this.activeModalLoop && !this.activeModalLoop.element.contains(element) && !this.isPendingModalActivation(loopElement)) {
+        if (this.activeModalLoop && !this.activeModalLoop.contains(element) && !this.isPendingModalActivation(loopElement)) {
             if (this.modalCanHoldFocus(this.activeModalLoop)) {
                 this.navigator.findFocusableElement(this.activeModalLoop.element);
                 return;
@@ -234,6 +247,7 @@ export class FocusLoopLifecycle {
             this.commitFocusedLoop(loopElement, element, relatedTarget);
         else
             this.deactivateFocusedLoopIfFocusMovedOutside(element);
+        this.closeLoopsOutside(element, 'focus-transfer');
 
         if (element === document.body) {
             this.modes.set('default');
@@ -316,6 +330,95 @@ export class FocusLoopLifecycle {
         }
     }
 
+    /** a pointerdown: deactivates the active closeOnPointerOutside loops it's outside of */
+    reconcilePointerOutside(target: Node | null): void {
+        this.closeLoopsOutside(target, 'mouse');
+    }
+
+    /**
+     * Deactivates the active closeOnPointerOutside loops a click or focus is
+     * outside of: outside their group (see isInGroup).
+     */
+    private closeLoopsOutside(target: Node | null, source: 'mouse' | 'focus-transfer'): void {
+        for (const loop of [...this.activeLoops]) {
+            if (!loop.closeOnPointerOutside || loop.state !== 'active' || this.isInGroup(loop, target))
+                continue;
+            this.deactivate(loop.element, { source });
+        }
+    }
+
+    /**
+     * The loop a loop is nested in: the one its exit target (where focus
+     * returns when it's left) is in. A loop opened from inside another is
+     * nested in it, wherever it is on the page.
+     */
+    parentOf(loop: FocusLoop): FocusLoop | null {
+        const stored = this.parentLoops.get(loop);
+        if (stored && stored.state !== 'removed')
+            return stored;
+        const selector = this.getExitSelector(loop) ?? this.pendingActivations.get(loop)?.exitSelector;
+        const target = selector ? this.resolveExitSelector(selector) : null;
+        if (!target || !target.isConnected || loop.contains(target))
+            return null;
+        const parent = this.loopContaining(target);
+        return parent && parent !== loop ? parent : null;
+    }
+
+    /** the loops a loop is nested in, innermost first */
+    private ancestorsOf(loop: FocusLoop): FocusLoop[] {
+        const ancestors: FocusLoop[] = [];
+        let parent = this.parentOf(loop);
+        while (parent && parent !== loop && !ancestors.includes(parent)) {
+            ancestors.push(parent);
+            parent = this.parentOf(parent);
+        }
+        return ancestors;
+    }
+
+    private rootOf(loop: FocusLoop): FocusLoop {
+        const ancestors = this.ancestorsOf(loop);
+        return ancestors.length > 0 ? ancestors[ancestors.length - 1] : loop;
+    }
+
+    /** whether two loops are nested in the same outermost loop */
+    private inSameGroup(a: FocusLoop, b: FocusLoop): boolean {
+        return this.rootOf(a) === this.rootOf(b);
+    }
+
+    /**
+     * Whether a node is inside a loop's group: the loop, the loops it's
+     * nested in, and every open loop nested in the same outermost loop. A
+     * closeOnPointerOutside loop stays open while focus and clicks are in its
+     * group; clicks in it are left to its controls.
+     */
+    isInGroup(loop: FocusLoop, node: Node | null): boolean {
+        if (!node)
+            return false;
+        if (loop.contains(node))
+            return true;
+        const ancestors = this.ancestorsOf(loop);
+        if (ancestors.some(ancestor => ancestor.contains(node)))
+            return true;
+        const root = ancestors.length > 0 ? ancestors[ancestors.length - 1] : loop;
+        for (const other of this.activeLoops) {
+            if (other !== loop && other.contains(node) && this.rootOf(other) === root)
+                return true;
+        }
+        return false;
+    }
+
+    /** the loop a node is in, nearest first */
+    private loopContaining(node: Node): FocusLoop | null {
+        let current: Node | null = node;
+        while (current) {
+            const loop = this.registry.findLoop(current as HTMLElement);
+            if (loop)
+                return loop;
+            current = current.parentElement;
+        }
+        return null;
+    }
+
     reconcilePointerMove(): void {
         if (this.modes.getMode() === 'keyboard')
             this.modes.set('hover', { noTransfer: true, silent: false });
@@ -325,13 +428,16 @@ export class FocusLoopLifecycle {
         if (!element)
             return null;
 
-        if (this.registry.findLoop(element))
-            return element;
+        // a loop's part stands for the loop, by its root
+        const own = this.registry.findLoop(element);
+        if (own)
+            return own.element;
 
         let loopElement: HTMLElement | null = element.closest('.menu-level') as HTMLElement;
         while (loopElement) {
-            if (this.registry.findLoop(loopElement))
-                return loopElement;
+            const loop = this.registry.findLoop(loopElement);
+            if (loop)
+                return loop.element;
 
             loopElement = loopElement.parentElement ? loopElement.parentElement.closest('.menu-level') as HTMLElement : null;
         }
@@ -356,7 +462,7 @@ export class FocusLoopLifecycle {
         if (!loop || loop.state !== 'active' || !this.isStabilizing(loop))
             return false;
 
-        return !loop.element.contains(element);
+        return !loop.contains(element);
     }
 
     private restoreStabilizingFocusedLoop(): boolean {
@@ -403,8 +509,14 @@ export class FocusLoopLifecycle {
         if (!loop || loop.state !== 'active' || loop.modal)
             return;
 
-        if (loop.element.contains(element))
+        if (loop.contains(element))
             return;
+
+        // focus moved elsewhere in its group: it stays open underneath
+        if (loop.closeOnPointerOutside && this.isInGroup(loop, element)) {
+            this.clearFocusedLoopIf(loop);
+            return;
+        }
 
         this.deactivate(loop.element, this.focusTransferDeactivateOptions());
     }
@@ -421,6 +533,7 @@ export class FocusLoopLifecycle {
         this.clearActivationStabilizer(loop);
         this.clearPendingUnknownFocusOutIf(loop);
         this.pendingActivations.delete(loop);
+        this.parentLoops.delete(loop);
         this.removeFromModalChain(loop);
 
         if (wasActiveModal)
@@ -466,8 +579,8 @@ export class FocusLoopLifecycle {
                 if (this.shouldCommitCurrentFocusOnActivate(loop, loopElement))
                     this.commitFocusedLoop(loopElement, document.activeElement as HTMLElement);
                 else {
-                    this.focusActivatedLoop(loopElement, options);
-                    if (loopElement.contains(document.activeElement))
+                    this.focusActivatedLoop(loop, options);
+                    if (loop.contains(document.activeElement))
                         this.commitFocusedLoop(loopElement, document.activeElement as HTMLElement);
                 }
 
@@ -491,7 +604,7 @@ export class FocusLoopLifecycle {
     }
 
     private shouldCommitCurrentFocusOnActivate(loop: FocusLoop, loopElement: HTMLElement): boolean {
-        if (!loopElement.contains(document.activeElement))
+        if (!loop.contains(document.activeElement))
             return false;
 
         return !(loop.keyToEnter && document.activeElement === loopElement);
@@ -532,7 +645,7 @@ export class FocusLoopLifecycle {
     }
 
     private setFocusedElement(loop: FocusLoop, element: HTMLElement): void {
-        if (element && element !== loop.element && loop.element.contains(element))
+        if (element && element !== loop.element && loop.contains(element))
             this.focusedElements.set(loop, element);
     }
 
@@ -625,6 +738,7 @@ export class FocusLoopLifecycle {
                 this.activateModal(loop);
 
             this.setActiveActivationOptions(loop, options);
+            this.rememberParent(loop);
             this.pendingActivations.delete(loop);
             this.startActivationStabilizer(loop);
             loop.emit('activate');
@@ -641,7 +755,7 @@ export class FocusLoopLifecycle {
             return false;
 
         const focused = this.focusedLoop;
-        if (focused && focused !== loop && loop.element.contains(focused.element)) {
+        if (focused && focused !== loop && loop.contains(focused.element)) {
             const target = this.findFocusRestoreTarget(focused, relatedTarget);
             if (target)
                 target.focus();
@@ -659,11 +773,11 @@ export class FocusLoopLifecycle {
     }
 
     private findFocusRestoreTarget(loop: FocusLoop, relatedTarget: HTMLElement | null): HTMLElement | null {
-        if (relatedTarget && relatedTarget !== loop.element && loop.element.contains(relatedTarget))
+        if (relatedTarget && relatedTarget !== loop.element && loop.contains(relatedTarget))
             return relatedTarget;
 
         const focusedElement = this.focusedElements.get(loop);
-        if (focusedElement && focusedElement !== loop.element && focusedElement.isConnected && loop.element.contains(focusedElement))
+        if (focusedElement && focusedElement !== loop.element && focusedElement.isConnected && loop.contains(focusedElement))
             return focusedElement;
 
         return null;
@@ -690,6 +804,13 @@ export class FocusLoopLifecycle {
         this.activeActivationOptions.delete(loop);
     }
 
+    private rememberParent(loop: FocusLoop): void {
+        this.parentLoops.delete(loop);
+        const parent = this.parentOf(loop);
+        if (parent)
+            this.parentLoops.set(loop, parent);
+    }
+
     private getCloseFocusMode(loop: FocusLoop): FocusMode | undefined {
         return this.activeActivationOptions.get(loop)?.closeFocusMode ?? loop.closeFocusMode;
     }
@@ -704,7 +825,7 @@ export class FocusLoopLifecycle {
 
     private shouldSuspendFocusedLoopFor(loop: FocusLoop): boolean {
         const focused = this.focusedLoop;
-        return !!focused && !!focused.modal && (!!loop.modal || focused.element.contains(loop.element));
+        return !!focused && !!focused.modal && (!!loop.modal || focused.contains(loop.element));
     }
 
     private suspendFocusedLoop(): void {
@@ -718,7 +839,7 @@ export class FocusLoopLifecycle {
     private unwindModalChainFor(loop: FocusLoop): void {
         while (this.modalChain.length > 0) {
             const top = this.modalChain[this.modalChain.length - 1];
-            if (top.element.contains(loop.element))
+            if (top.contains(loop.element))
                 break;
 
             // Popped before deactivating: deactivate handlers re-enter and pop
@@ -740,8 +861,9 @@ export class FocusLoopLifecycle {
                 this.activateModal(loop);
 
             this.setActiveActivationOptions(loop, options);
+            this.rememberParent(loop);
             loop.emit('activate');
-            this.focusActivatedLoop(loopElement, options);
+            this.focusActivatedLoop(loop, options);
         }
         finally {
             this.popActivatingLoop(loop);
@@ -777,6 +899,9 @@ export class FocusLoopLifecycle {
             if (this.shouldSuspendFocusedLoopFor(loop)) {
                 this.suspendFocusedLoop();
             }
+            else if (focused.closeOnPointerOutside && this.inSameGroup(focused, loop)) {
+                // focus moved elsewhere in its group: it stays open underneath
+            }
             else {
                 this.unwindModalChainFor(loop);
                 if (this.shouldDeactivateFocusedLoopFor(focused, loop))
@@ -791,22 +916,20 @@ export class FocusLoopLifecycle {
     }
 
     private shouldDeactivateFocusedLoopFor(focused: FocusLoop, loop: FocusLoop): boolean | string | WeakRef<HTMLElement> | HTMLElement | undefined {
-        return this.loopRequiresDeactivation(focused) || !focused.element.contains(loop.element);
+        return this.loopRequiresDeactivation(focused) || !focused.contains(loop.element);
     }
 
-    private focusActivatedLoop(loopElement: HTMLElement, options: IFocusLoopActivateOptions): void {
-        if (loopElement.contains(document.activeElement) && document.activeElement !== loopElement)
+    private focusActivatedLoop(loop: FocusLoop, options: IFocusLoopActivateOptions): void {
+        const loopElement = loop.element;
+        if (loop.contains(document.activeElement) && document.activeElement !== loopElement)
             return;
 
         if (!options.withMouse) {
-            const parent = loopElement.closest('.menu-level') as HTMLElement;
-            if (parent) {
-                const list = this.navigator.keyboardfocusableElements(parent, parent.getAttribute('fl-level')!, true);
-                if (list.length > 0)
-                    (options.direction === 'up' ? list[list.length - 1] : list[0]).focus();
-            }
+            const list = this.navigator.loopFocusableElements(loop.elements, loopElement.getAttribute('fl-level')!, true);
+            if (list.length > 0)
+                (options.direction === 'up' ? list[list.length - 1] : list[0]).focus();
         }
-        else if (!loopElement.contains(document.activeElement)) {
+        else if (!loop.contains(document.activeElement)) {
             loopElement.focus();
         }
     }
@@ -820,6 +943,9 @@ export class FocusLoopLifecycle {
         if (!deactivateRequest.allowed)
             return deactivateRequest.result;
 
+        const parent = this.parentOf(loop);
+        const exitSelector = this.getExitSelector(loop);
+        const exitTarget = exitSelector ? this.resolveExitSelector(exitSelector) ?? null : null;
         this.finalizeDeactivateState(loop);
 
         if (this.loopRequiresDeactivation(loop) === false) {
@@ -837,6 +963,8 @@ export class FocusLoopLifecycle {
 
         this.restoreDeactivateMode(loop, focusPassed);
         this.clearActiveActivationOptions(loop);
+        if (options.source === 'mouse' && !focusPassed)
+            this.restoreFocusAfterPointerExit(loop, parent, exitTarget);
 
         return {
             deactivated: true,
@@ -881,6 +1009,7 @@ export class FocusLoopLifecycle {
             this.deactivateModal(loop);
 
         this.removeFromModalChain(loop);
+        this.parentLoops.delete(loop);
 
         this.setLoopState(loop, 'registered');
         // Closed, so block focus. Applied after the deactivate handler has run
@@ -911,10 +1040,41 @@ export class FocusLoopLifecycle {
         return true;
     }
 
+    /**
+     * Left with the mouse, focus isn't passed to the exit selector: it goes
+     * where the click puts it. A click on something that can't take focus
+     * would leave it inside the closed loop, or nowhere. Then it goes back
+     * to the loop this one is nested in, if that's still open (a menu item
+     * chosen in a context menu opened from a panel), or else to the default
+     * control. Checked once the click's own focus change is done.
+     */
+    private restoreFocusAfterPointerExit(loop: FocusLoop, parent: FocusLoop | null, exitTarget: HTMLElement | null): void {
+        setTimeout(() => {
+            if (loop.state === 'active' || this.activeModalElement)
+                return;
+            const activeElement = document.activeElement;
+            if (activeElement && activeElement !== document.body && !loop.contains(activeElement))
+                return;
+            if (parent && parent.state === 'active') {
+                if (exitTarget && exitTarget.isConnected && parent.contains(exitTarget))
+                    exitTarget.focus();
+                else
+                    this.restoreFocusIntoLoop(parent);
+                return;
+            }
+            this.modes.restoreDefaultFocusControl();
+        }, 0);
+    }
+
     private restoreDeactivateMode(loop: FocusLoop, focusPassed: boolean): void {
         const closeFocusMode = this.getCloseFocusMode(loop);
-        if (closeFocusMode)
+        if (closeFocusMode) {
             this.modes.set(closeFocusMode);
+            // closing to the default mode puts focus back on the default
+            // control, which setting the mode only does when the mode changes
+            if (closeFocusMode === 'default' && !focusPassed && loop.contains(document.activeElement))
+                this.modes.restoreDefaultFocusControl();
+        }
         else if (loop.modal && !focusPassed && loop.initialFocusMode !== 'keyTips' && loop.initialFocusMode)
             this.modes.set(loop.initialFocusMode);
     }
@@ -1007,6 +1167,10 @@ export class FocusLoopLifecycle {
         if (!this.canTransitionLoopState(previousState, state))
             console.warn('Unexpected focus loop state transition', { from: previousState, to: state, element: loop.element });
         loop.state = state;
+        if (state === 'active')
+            this.activeLoops.add(loop);
+        else
+            this.activeLoops.delete(loop);
     }
 
     private assertLifecycleState(context: string): void {
@@ -1116,6 +1280,7 @@ export class FocusLoopLifecycle {
         this.clearFocusedElement(loop);
         this.clearPendingUnknownFocusOutIf(loop);
         this.pendingActivations.delete(loop);
+        this.parentLoops.delete(loop);
 
         if (loop.state === 'active')
             this.setLoopState(loop, 'deactivating');

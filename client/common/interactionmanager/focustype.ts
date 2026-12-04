@@ -19,6 +19,16 @@ export interface IFocusLoopOptions {
     allowKeyPaths?: boolean;
     needsDeactivate?: boolean;
     inertWhenInactive?: boolean;
+    /** elements outside the root that are part of the loop too, in tab order after it */
+    parts?: HTMLElement[];
+    /**
+     * the loop closes when it's clicked away from (source 'mouse') or focus
+     * moves away from it (source 'focus-transfer'), and stays open while
+     * they're in its group: the loops it's nested in, and the open loops
+     * nested in the same outermost loop. A loop is nested in the loop its
+     * exit target is in.
+     */
+    closeOnPointerOutside?: boolean;
 }
 
 export type FocusLoopDeactivateCause = 'mouse' | 'programmatic' | 'focus-transfer';
