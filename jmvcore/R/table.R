@@ -285,6 +285,7 @@ Table <- R6::R6Class('Table',
         },
         deleteRows=function() {
             private$.rowKeys <- list()
+            private$.rowNames <- character()
             for (column in private$.columns)
                 column$clear()
             private$.rowCount <- 0
@@ -368,7 +369,7 @@ Table <- R6::R6Class('Table',
 
             private$.rowKeys[length(private$.rowKeys)+1] <- list(rowKey)  # allow NULL
             private$.rowCount <- private$.rowCount + 1
-            private$.rowNames <- sapply(private$.rowKeys, toJSON, USE.NAMES=FALSE)
+            private$.rowNames[length(private$.rowNames)+1] <- toJSON(rowKey)
 
             valueNames <- names(values)
 
