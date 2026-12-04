@@ -83,6 +83,12 @@ class DataSetModel:
     _transform_next_id: int
     _log: object
     _row_tracker: RowTracker
+    _sort_keys: list[tuple[int, bool]]
+    _search: tuple[str, list[int], bool] | None
+    _view_order_valid: bool
+    _view_order_rebuild: bool
+    _view_order_stale: bool
+    _view_remapped: bool
 
     def __init__(self, project: Project | None = None):
         self._project = project
@@ -92,6 +98,13 @@ class DataSetModel:
         self._name = ''
         self._reuseable_virtual_ids = deque([])
         self._filters_visible = True
+        self._sort_keys = [ ]
+        self._search = None  # only for this session; not saved, nor undoable
+        self._search_terms: list[tuple] = [ ]  # likewise: (column id, text, whole cell, ticked labels or None, missing ticked), all must match
+        self._view_order_valid = False
+        self._view_order_rebuild = True
+        self._view_order_stale = False
+        self._view_remapped = False  # whether the view order was remapped when last refreshed
 
         self._perms = Permissions.retrieve()
         # we check permissions in here so the file importers
@@ -118,6 +131,11 @@ class DataSetModel:
             await self._rwlock.acquire_write()
             try:
                 yield
+                # rebuilding the view order writes to the data set, so it's
+                # done here, before readers are let in, rather than by the
+                # first read to find it out of date
+                if self._dataset is not None:
+                    self.refresh_view_order()
             finally:
                 await self._rwlock.release_write()
 
@@ -162,6 +180,7 @@ class DataSetModel:
     @filters_visible.setter
     def filters_visible(self, visible):
         self._filters_visible = visible
+        self.invalidate_view_order()
 
     @property
     def row_tracker(self):
@@ -184,43 +203,131 @@ class DataSetModel:
     def has_filters(self):
         return self.column_count > 0 and self[0].is_filter
 
-    def get_index_ex_filtered(self, index):
-        assert self._dataset is not None
-        if index >= self._dataset.row_count_ex_filtered:
-            return self._dataset.row_count - self._dataset.row_count_ex_filtered + index
-        else:
-            return self._dataset.get_index_ex_filtered(index)
+    @property
+    def sort_keys(self) -> list[tuple[int, bool]]:
+        """the (column id, descending) pairs the view is sorted by"""
+        return list(self._sort_keys)
 
-    def get_indices_ex_filtered(self, row_start, row_count):
-        assert self._dataset is not None
-        return self._dataset.get_indices_ex_filtered(row_start, row_count)
+    @sort_keys.setter
+    def sort_keys(self, keys: list[tuple[int, bool]]):
+        self._sort_keys = [ (int(column_id), bool(descending)) for column_id, descending in keys ]
+        self.invalidate_view_order()
+
+    @property
+    def is_sorted(self):
+        return len(self._sort_keys) > 0
+
+    @property
+    def search(self) -> tuple[str, list[int], bool] | None:
+        """the (text, column ids, whole cell) the rows displayed match"""
+        return self._search
+
+    @search.setter
+    def search(self, search: tuple[str, list[int], bool] | None):
+        if search is not None and search[0] == '':
+            search = None
+        self._search = search
+        self.invalidate_view_order()
+
+    @property
+    def is_searching(self):
+        return self._search is not None or len(self._search_terms) > 0
+
+    @property
+    def search_terms(self) -> list[tuple]:
+        return list(self._search_terms)
+
+    @search_terms.setter
+    def search_terms(self, terms: list[tuple]):
+        # a text term needs text; a level list counts even with nothing ticked
+        self._search_terms = [ (int(term[0]), term[1], bool(term[2]), None if len(term) < 4 or term[3] is None else list(term[3]), len(term) > 4 and bool(term[4]))
+            for term in terms if term[1] != '' or (len(term) > 3 and term[3] is not None) ]
+        self.invalidate_view_order()
 
     @property
     def is_view_remapped(self):
         """whether view rows differ from data set rows"""
-        return self.ex_filtered and self.has_filters
+        return self.is_sorted or self.is_searching or (self.ex_filtered and self.has_filters)
+
+    @property
+    def view_order_stale(self) -> bool:
+        """whether edits have left the rows out of sort order"""
+        self._ensure_view_order()
+        return self._view_order_stale
+
+    def invalidate_view_order(self, rebuild=True):
+        """mark the view order as needing updating; rebuild re-sorts the
+        rows, otherwise the rows displayed remain where they are"""
+        self._view_order_valid = False
+        self._view_order_rebuild = self._view_order_rebuild or rebuild
+
+    def count_levels(self, column_id: int) -> list[int]:
+        """each level's number of rows matching every search except the
+        column's own, in level order, then the rows with no value"""
+        terms = [ term for term in self._search_terms if term[0] != column_id ]
+        ex_filtered = self.ex_filtered and self.has_filters
+        return self._dataset.count_levels(column_id, ex_filtered, self._search, terms)
+
+    def refresh_view_order(self) -> bool:
+        """update the view order if invalidated; returns whether it changed"""
+        if self._view_order_valid:
+            return False
+
+        # output columns are deleted without going through the controller
+        ids = { column.id for column in self }
+        if any(column_id not in ids for column_id, _ in self._sort_keys):
+            self._sort_keys = [ key for key in self._sort_keys if key[0] in ids ]
+            self._view_order_rebuild = True
+        if self._search is not None and any(column_id not in ids for column_id in self._search[1]):
+            self._search = None
+            self._view_order_rebuild = True
+        if any(term[0] not in ids for term in self._search_terms):
+            self._search_terms = [ term for term in self._search_terms if term[0] in ids ]
+            self._view_order_rebuild = True
+
+        ex_filtered = self.ex_filtered and self.has_filters
+        if self._view_order_rebuild or not (self.is_sorted or self.is_searching):
+            changed = self._dataset.refresh_view_order(self._sort_keys, ex_filtered, self._search, self._search_terms)
+            self._view_order_stale = False
+        else:
+            changed = self._dataset.update_view_order(ex_filtered, self._search, self._search_terms)
+            self._view_order_stale = self.is_sorted and not self._dataset.is_view_order_sorted(self._sort_keys)
+
+        self._view_order_valid = True
+        self._view_order_rebuild = False
+        # rows added or removed change the view order, but this only
+        # matters to the client when view rows differ from data set rows
+        was_remapped = self._view_remapped
+        self._view_remapped = self.is_view_remapped
+        return changed and (was_remapped or self._view_remapped)
+
+    def _ensure_view_order(self):
+        if not self._view_order_valid:
+            self.refresh_view_order()
+
+    @property
+    def view_row_count(self) -> int:
+        """the number of data set rows displayed"""
+        self._ensure_view_order()
+        return self._dataset.view_row_count
 
     def get_data_indices(self, view_start, view_count):
-        """the data set rows displayed at a range of view rows"""
-        if not self.is_view_remapped:
-            return list(range(view_start, view_start + view_count))
-        n_view = self.row_count_ex_filtered
+        """the data set rows displayed at a range of view rows
+
+        view rows beyond those displayed correspond to the (as yet
+        non-existent) rows beyond the end of the data set
+        """
+        self._ensure_view_order()
+        n_view = self._dataset.view_row_count
         view_end = view_start + view_count
-        indices = [ ]
-        if view_start < n_view:
-            indices.extend(self.get_indices_ex_filtered(view_start, min(view_end, n_view) - view_start))
-        for view_row in range(max(view_start, n_view), view_end):
-            indices.append(self.get_index_ex_filtered(view_row))
+        indices = self._dataset.get_data_indices(view_start, view_count)
+        indices.extend(range(self.row_count + max(view_start, n_view) - n_view, self.row_count + view_end - n_view))
         return indices
 
     def get_view_indices(self, data_indices):
         """the view rows displaying data set rows (omitting those not displayed)"""
-        if not self.is_view_remapped:
-            return list(data_indices)
-        # TODO: this is O(n); keep an inverse map alongside the view order
-        n_view = self.row_count_ex_filtered
-        inverse = { index: view_row for view_row, index in enumerate(self.get_indices_ex_filtered(0, n_view)) }
-        return [ inverse[index] for index in data_indices if index in inverse ]
+        self._ensure_view_order()
+        return self._dataset.get_view_indices(data_indices)
 
     def set_values(self, columns: ColumnRef, row_offset: int, values: CellValueArea):
         self._dataset.set_values(columns, row_offset, values)
@@ -416,13 +523,17 @@ class DataSetModel:
     def set_row_count(self, count):
         self._check_perms(row_count=count)
         self._dataset.set_row_count(count)
+        self.invalidate_view_order(rebuild=False)
 
     def delete_rows(self, start, end):
+        # rows beyond those removed have new data set rows
+        self.invalidate_view_order(rebuild=end < self.row_count - 1)
         self._dataset.delete_rows(start, end)
         self._recalc_all()
 
     def insert_rows(self, start, count):
         self._check_perms(row_count=self.row_count + count)
+        self.invalidate_view_order(rebuild=start < self.row_count)
         self._dataset.insert_rows(start, start + count - 1)
         self._recalc_all()
 
@@ -497,6 +608,7 @@ class DataSetModel:
 
     def refresh_filter_state(self):
         self._dataset.refresh_filter_state()
+        self.invalidate_view_order(rebuild=False)
 
     def delete_columns(self, start, end):
         self._dataset.delete_columns(start, end)
@@ -685,6 +797,7 @@ class DataSetModel:
     @dataset.setter
     def dataset(self, dataset: DataSet):
         self._dataset = dataset
+        self.invalidate_view_order()
 
     def setup(self):
 
@@ -713,6 +826,8 @@ class DataSetModel:
 
         self.refresh_filter_state()
         self._add_virtual_columns()
+        self.invalidate_view_order()
+        self.refresh_view_order()
 
     def _add_virtual_columns(self):
         n_virtual = self.total_column_count - self.column_count
@@ -775,10 +890,12 @@ class DataSetModel:
 
     @property
     def virtual_row_count(self):
+        # blank rows for entering data beneath the data set rows, except
+        # when filtered rows are hidden
         if self.ex_filtered:
-            return self._dataset.row_count_ex_filtered
+            return self.view_row_count
         else:
-            return self._dataset.row_count + DataSetModel.N_VIRTUAL_ROWS
+            return self.view_row_count + DataSetModel.N_VIRTUAL_ROWS
 
     @property
     def virtual_column_count(self):
