@@ -114,7 +114,7 @@ class DataSetController:
                 undo_request = self._mod_tracker.begin_undo()
                 response.op = undo_request.op
                 self._clone_cell_selections(undo_request, response)
-                self._on_dataset_set(undo_request, response)
+                self._on_dataset_set(undo_request, response, replay=True)
                 self._mod_tracker.end_undo(response)
                 log.debug('Undo complete')
         elif request.op == jcoms.GetSet.Value('REDO'):
@@ -123,7 +123,7 @@ class DataSetController:
                 redo_request = self._mod_tracker.get_redo()
                 response.op = redo_request.op
                 self._clone_cell_selections(redo_request, response)
-                self._on_dataset_set(redo_request, response)
+                self._on_dataset_set(redo_request, response, replay=True)
                 log.debug('Redo complete')
         else:
             raise ValueError()
@@ -163,7 +163,9 @@ class DataSetController:
                 _('This session is limited to {} rows').format(
                     self._perms.dataset.maxRows))
 
-    def _on_dataset_set(self, request, response):
+    def _on_dataset_set(self, request, response, replay=False):
+        # replay: an undo or redo. rows in these are data set rows, so
+        # row operations are permitted regardless of the view order
 
         # we have to perform checks before we start making changes, as
         # we don't want to abort part way through, leaving things in an
@@ -179,26 +181,57 @@ class DataSetController:
             'filters_changed': False,
             'columns_renamed': { },
             'rows_added_removed': False,
+            'cell_blocks': [ ],
+            'resort': False,
         }
+
+        n_rows_before = self._data.row_count
 
         desc = describe_datasetrr(request)
         log.debug('DataSet change: %s', desc)
         log.debug('Request: %s', request.SerializeToString())
 
+        # the client addresses cells by the rows it displays. these are
+        # resolved to data set rows now, before anything in this request
+        # (a sort, a search, a column deleted) can reorder them
+        cells = None
+        if request.incData:
+            cells = self._parse_cells(request)
+            self._resolve_view_rows(request, cells)
+
         try:
             self._on_dataset_del_cols(request, response, changes)
-            self._on_dataset_del_rows(request, response, changes)
+            self._on_dataset_del_rows(request, response, changes, replay)
             self._on_dataset_ins_cols(request, response, changes)
-            self._on_dataset_ins_rows(request, response, changes)
+            self._on_dataset_ins_rows(request, response, changes, replay)
             self._on_dataset_mod_cols(request, response, changes)
-            if request.incData:
-                self._apply_cells(request, response, changes)
+            self._on_dataset_sort(request, response, changes)
+            self._on_dataset_search(request, changes)
+            if cells is not None:
+                self._apply_cells(request, response, changes, cells)
         finally:
             log.debug('DataSet changes complete')
 
         if changes['filters_changed']:
             response.filtersChanged = True
             self._data.refresh_filter_state()
+
+        # changing the sort or the filters re-sorts the rows. changes to the
+        # data leave rows where they are, as moving them mid-edit would lose
+        # the user's place; the client offers a re-sort instead
+        sort_ids = { column_id for column_id, _ in self._data.sort_keys }
+        data_edited = bool(changes['cell_blocks']) or changes['rows_added_removed']
+        if changes['resort'] or (changes['filters_changed'] and not data_edited):
+            self._data.invalidate_view_order()
+        elif (self._data.row_count != n_rows_before
+                or any(column.id in sort_ids for column in changes['columns'])):
+            self._data.invalidate_view_order(rebuild=False)
+
+        if self._data.refresh_view_order():
+            response.viewOrderChanged = True
+
+        if changes['cell_blocks']:
+            self._populate_changed_cells(request, response, changes['cell_blocks'])
 
         self.populate_schema_info(request, response)
         # constuct response column schemas
@@ -238,20 +271,76 @@ class DataSetController:
             filters_changed=changes['filters_changed'],
             weights_changed=weights_changed)
 
+    def _on_dataset_sort(self, request, response, changes):
+        sort_keys = self._data.sort_keys
+        if request.incSchema and request.schema.HasField('sort'):
+            sort_keys = [ (key.columnId, key.descending) for key in request.schema.sort.keys ]
+            changes['resort'] = True
+
+        def is_sortable(column_id):
+            try:
+                return not self._data.get_column_by_id(column_id).is_virtual
+            except KeyError:
+                return False
+
+        # drop columns that don't exist (or no longer exist)
+        sort_keys = [ (column_id, descending) for column_id, descending in sort_keys if is_sortable(column_id) ]
+
+        if sort_keys != self._data.sort_keys:
+            self._mod_tracker.log_sort_change(self._data.sort_keys)
+            self._data.sort_keys = sort_keys
+            changes['resort'] = True
+
+    def _on_dataset_search(self, request, changes):
+        ids = { column.id for column in self._data }
+        if not (request.incSchema and request.schema.HasField('search')):
+            # a search in a deleted column ends, rather than widening to
+            # every column unnoticed
+            search = self._data.search
+            if search is not None and any(column_id not in ids for column_id in search[1]):
+                self._data.search = None
+                changes['resort'] = True
+            return
+        search_pb = request.schema.search
+        column_ids = [ column_id for column_id in search_pb.columnIds if column_id in ids ]
+        self._data.search = (search_pb.text, column_ids, search_pb.whole)
+        self._data.search_terms = [ (term.columnId, term.text, term.whole, list(term.labels) if term.levels else None, term.missing)
+            for term in search_pb.terms if term.columnId in ids ]
+        changes['resort'] = True
+
     def _on_dataset_get(self, request, response):
+        if request.HasField('schema') and request.schema.HasField('search') and request.schema.search.countLevels:
+            column_id = request.schema.search.countColumnId
+            if any(column.id == column_id for column in self._data):
+                *counts, missing = self._data.count_levels(column_id)
+                response.schema.search.countLevels = True
+                response.schema.search.countColumnId = column_id
+                response.schema.search.levelCounts[:] = counts
+                response.schema.search.missingCount = missing
         if request.incSchema:
             self._populate_schema(request, response)
         if request.incData:
             self._populate_cells(request, response)
 
-    def _on_dataset_ins_rows(self, request, response, changes):
+    def _on_dataset_ins_rows(self, request, response, changes, replay=False):
 
         insertions = []
         for row_data in request.rows:
             if row_data.action == jcoms.DataSetRR.RowData.RowDataAction.Value('INSERT'):
                 insertions.append(row_data)
 
-        if insertions:
+        if insertions and not replay:
+            # rows appended while searching would be blank, so wouldn't
+            # match the search, and wouldn't be shown
+            if self._data.is_searching:
+                raise ForbiddenOp(
+                    _('Could not insert rows'),
+                    _('You cannot add rows while the data is searched'))
+            # rows can be appended while sorted
+            if self._data.is_sorted and any(row_data.rowStart < self._data.row_count for row_data in insertions):
+                raise ForbiddenOp(
+                    _('Could not insert rows'),
+                    _('You cannot insert rows while the data is sorted'))
             if self._data.ex_filtered and self._data.has_filters:
                 raise ForbiddenOp(
                     _('Could not insert rows'),
@@ -384,33 +473,41 @@ class DataSetController:
                 if column.column_type is ColumnType.FILTER:
                     changes['columns'].add(column)
 
-    def _on_dataset_del_rows(self, request, response, changes):
+    def _on_dataset_del_rows(self, request, response, changes, replay=False):
         rows_removed = False
         sorted_data = sorted(request.rows, key=lambda row_data: row_data.rowStart + row_data.rowCount - 1, reverse=True)
 
         for row_data in sorted_data:
 
-            if self._data.ex_filtered and self._data.has_filters:
-                raise ForbiddenOp(
-                    _('Could not delete rows'),
-                    _('You cannot delete rows while filtered rows are hidden'))
+            if row_data.action != jcoms.DataSetRR.RowData.RowDataAction.Value('REMOVE'):
+                continue
 
-            if row_data.action == jcoms.DataSetRR.RowData.RowDataAction.Value('REMOVE'):
-                self._mod_tracker.log_row_deletion(row_data)
-                row_start = row_data.rowStart
-                row_end = row_data.rowStart + row_data.rowCount - 1
-                if row_start >= self._data.row_count:
-                    continue
-                elif row_end >= self._data.row_count:
-                    row_end = self._data.row_count - 1
+            if not replay:
+                if self._data.is_sorted or self._data.is_searching:
+                    raise ForbiddenOp(
+                        _('Could not delete rows'),
+                        _('You cannot delete rows while the data is sorted or searched'))
 
-                row_data_pb = response.rows.add()
-                row_data_pb.rowStart = row_start
-                row_data_pb.rowCount = row_end - row_start + 1
-                row_data_pb.action = jcoms.DataSetRR.RowData.RowDataAction.Value('REMOVE')
+                if self._data.ex_filtered and self._data.has_filters:
+                    raise ForbiddenOp(
+                        _('Could not delete rows'),
+                        _('You cannot delete rows while filtered rows are hidden'))
 
-                self._data.delete_rows(row_start, row_end)
-                rows_removed = True
+            self._mod_tracker.log_row_deletion(row_data)
+            row_start = row_data.rowStart
+            row_end = row_data.rowStart + row_data.rowCount - 1
+            if row_start >= self._data.row_count:
+                continue
+            elif row_end >= self._data.row_count:
+                row_end = self._data.row_count - 1
+
+            row_data_pb = response.rows.add()
+            row_data_pb.rowStart = row_start
+            row_data_pb.rowCount = row_end - row_start + 1
+            row_data_pb.action = jcoms.DataSetRR.RowData.RowDataAction.Value('REMOVE')
+
+            self._data.delete_rows(row_start, row_end)
+            rows_removed = True
 
         if rows_removed:
             changes['rows_added_removed'] = True
@@ -1067,9 +1164,26 @@ class DataSetController:
 
         return data
 
-    def _apply_cells(self, request, response, changes):
+    def _resolve_view_rows(self, request, cells):
+        data, bottom_most_row_index, _ = cells
 
-        data, bottom_most_row_index, right_most_column_index = self._parse_cells(request)
+        expected_n_rows = self._data.row_count
+        if bottom_most_row_index >= self._data.row_count:
+            expected_n_rows = bottom_most_row_index + 1
+
+        for i, block in enumerate(data):
+            block['in_view_rows'] = block['row_indices'] is None
+            if block['in_view_rows']:
+                # recorded on the request, so a redo addresses the same data
+                # set rows regardless of the view order at the time
+                row_start = block['row_start']
+                row_count = max(0, min(block['row_count'], expected_n_rows - row_start))
+                block['row_indices'] = self._data.get_data_indices(row_start, row_count)
+                request.data[i].rowIndices[:] = block['row_indices']
+
+    def _apply_cells(self, request, response, changes, cells):
+
+        data, bottom_most_row_index, right_most_column_index = cells
 
         if len(data) == 0:
             return
@@ -1089,22 +1203,13 @@ class DataSetController:
 
         data_list = []
 
-        expected_n_rows = self._data.row_count
-
-        if bottom_most_row_index >= self._data.row_count:
-            expected_n_rows = bottom_most_row_index + 1
-
-        for i, block in enumerate(data):
-            block['in_view_rows'] = block['row_indices'] is None
-            if block['in_view_rows']:
-                # resolve the view rows to data set rows. these are recorded
-                # on the request, so a redo addresses the same data set rows
-                # regardless of the view order at the time
-                row_start = block['row_start']
-                row_count = max(0, min(block['row_count'], expected_n_rows - row_start))
-                block['row_indices'] = self._data.get_data_indices(row_start, row_count)
-                request.data[i].rowIndices[:] = block['row_indices']
+        for block in data:
             self._mod_tracker.log_data_write(block['column_start'], block['column_count'], block['row_indices'])
+
+        # view rows aren't data set rows when searching (fewer rows displayed),
+        # so how far the data set extends follows the rows resolved to
+        if bottom_most_row_index != -1:
+            bottom_most_row_index = max(max(block['row_indices'], default=-1) for block in data)
 
         cols_changed = set()  # schema changes to send
         reparse = set()
@@ -1377,11 +1482,16 @@ class DataSetController:
             changes['columns'].add(column)
             changes['data_changed'].add(column)
 
+        changes['cell_blocks'] = data
+
+    def _populate_changed_cells(self, request, response, data):
         # the response describes the changed cells in view rows
         del response.data[:]
         response.incData = True
         for block in data:
-            if block['in_view_rows']:
+            # the rows written are where the client put them, unless this
+            # request also reordered the view
+            if block['in_view_rows'] and not response.viewOrderChanged:
                 view_runs = [ (block['row_start'], block['row_count']) ]
             else:
                 view_rows = sorted(set(self._data.get_view_indices(block['row_indices'])))
@@ -1451,17 +1561,15 @@ class DataSetController:
             row_data.rowCount = row_count
             row_data.action = jcoms.DataSetRR.RowData.RowDataAction.Value('MODIFY')
 
-            row_nums = range(row_start, row_start + row_count)
+            indices_map = self._data.get_data_indices(row_start, row_count)
+
+            if self._data.is_view_remapped:
+                row_data.rowNums[:] = indices_map
 
             if not self._data.ex_filtered:
-                filtered = map(lambda row_no: self._data.is_row_filtered(row_no), row_nums)
+                filtered = map(lambda row_no: self._data.is_row_filtered(row_no), indices_map)
                 filtered = map(lambda filtered: 1 if filtered else 0, filtered)
                 row_data.filterData = bytes(filtered)
-                indices_map = list(range(row_start, row_start + row_count))
-            else:
-                row_nums = map(lambda row_no: self._data.get_index_ex_filtered(row_no), row_nums)
-                row_data.rowNums[:] = row_nums
-                indices_map = self._data.get_indices_ex_filtered(row_start, row_count)
 
             base_index = 0
             search_index = col_start
@@ -1547,6 +1655,29 @@ class DataSetController:
         schema.editedCellCount = self._data.total_edited_cell_count
         schema.rowCountExFiltered = self._data.row_count_ex_filtered
         schema.filtersVisible = self._data.filters_visible
+        schema.sort.SetInParent()
+        schema.sort.stale = self._data.view_order_stale
+        for column_id, descending in self._data.sort_keys:
+            key_pb = schema.sort.keys.add()
+            key_pb.columnId = column_id
+            key_pb.descending = descending
+        schema.search.SetInParent()
+        if self._data.search is not None:
+            text, column_ids, whole = self._data.search
+            schema.search.text = text
+            schema.search.columnIds[:] = column_ids
+            schema.search.whole = whole
+        for column_id, text, whole, labels, missing in self._data.search_terms:
+            term_pb = schema.search.terms.add()
+            term_pb.columnId = column_id
+            term_pb.text = text
+            term_pb.whole = whole
+            if labels is not None:
+                term_pb.levels = True
+                term_pb.labels[:] = labels
+                term_pb.missing = missing
+        if self._data.is_searching:
+            schema.search.matches = self._data.view_row_count
 
         if self._data.row_tracker.is_edited:
             for range in self._data.row_tracker.removed_row_ranges:
