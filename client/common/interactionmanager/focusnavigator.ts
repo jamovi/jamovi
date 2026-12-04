@@ -80,6 +80,11 @@ export class FocusNavigator {
         return false;
     }
 
+    /** a loop's controls: its root's, then each of its parts' */
+    loopFocusableElements(elements: HTMLElement[], level: string, onlyTabbable = false): HTMLElement[] {
+        return elements.flatMap(element => this.keyboardfocusableElements(element, level, onlyTabbable));
+    }
+
     findBoundingRectangle(element: HTMLElement): DOMRect {
         if (element.parentElement && element.parentElement.tagName === 'LABEL')
             element = element.parentElement;

@@ -98,8 +98,13 @@ export class KeyTipController {
         }
 
         const match = this.findMatches(baseElement, keyTipPath);
-        if (match.actionableElement || match.elements.length > 0)
+        if (match.actionableElement || match.elements.length > 0) {
             options.retries = 0;
+            if (options.keyEvent) {
+                options.keyEvent.preventDefault();
+                options.keyEvent.stopPropagation();
+            }
+        }
 
         if (match.actionableElement && !silent)
             this.invokeAction(match.actionableElement, match.actionableToken);

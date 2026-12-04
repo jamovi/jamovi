@@ -922,4 +922,278 @@ describe('FocusLoopLifecycle', () => {
         ctx.lifecycle.activate(allowingModal.element as unknown as HTMLElement, { withMouse: true });
         expect(ctx.lifecycle.activeModalAllowsKeyPaths()).toBe(true);
     });
+
+    describe('loop parts', () => {
+
+        function createLoopWithPart(options = {}) {
+            const part = ctx.body.append(new FakeElement('part'));
+            part.classList.add('menu-level');
+            const { element, loop } = createLoop(ctx, 'loop', { ...options, parts: [ part as unknown as HTMLElement ] });
+            return { element, loop, part };
+        }
+
+        it('activates the loop from focus in a part', () => {
+            const { loop, part } = createLoopWithPart();
+            const control = part.append(new FakeElement('control'));
+
+            ctx.lifecycle.handleFocusIn(control as unknown as HTMLElement, []);
+
+            expect(loop.state).toBe('active');
+        });
+
+        it('stays active as focus moves between the root and a part', () => {
+            vi.useFakeTimers();
+            try {
+                const { element, loop, part } = createLoopWithPart();
+                const inRoot = element.append(new FakeElement('in-root'));
+                const inPart = part.append(new FakeElement('in-part'));
+                const deactivated = vi.fn();
+                loop.on('deactivate', deactivated);
+
+                ctx.lifecycle.handleFocusIn(inRoot as unknown as HTMLElement, []);
+                vi.advanceTimersByTime(201);
+                ctx.lifecycle.handleFocusIn(inPart as unknown as HTMLElement, []);
+
+                expect(loop.state).toBe('active');
+                expect(deactivated).not.toHaveBeenCalled();
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('deactivates when focus leaves both the root and its parts', () => {
+            vi.useFakeTimers();
+            try {
+                const { loop, part } = createLoopWithPart();
+                const inPart = part.append(new FakeElement('in-part'));
+                const outside = ctx.body.append(new FakeElement('outside'));
+
+                ctx.lifecycle.handleFocusIn(inPart as unknown as HTMLElement, []);
+                vi.advanceTimersByTime(201);
+                ctx.lifecycle.handleFocusIn(outside as unknown as HTMLElement, []);
+
+                expect(loop.state).toBe('registered');
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+    });
+
+    it('puts focus back on the default control when closing to the default mode', () => {
+        const { element, loop } = createLoop(ctx, 'loop', { closeFocusMode: 'default' });
+        const child = element.append(new FakeElement('child'));
+        ctx.lifecycle.handleFocusIn(child as unknown as HTMLElement, []);
+        setActiveElement(child);
+
+        ctx.lifecycle.deactivate(element as unknown as HTMLElement, { source: 'programmatic' });
+
+        expect(loop.state).toBe('registered');
+        expect(ctx.modes.restoreDefaultFocusControl).toHaveBeenCalled();
+    });
+
+    describe('closeOnPointerOutside', () => {
+
+        function activeLoop(options = {}) {
+            const { element, loop } = createLoop(ctx, 'panel', { closeOnPointerOutside: true, ...options });
+            const child = element.append(new FakeElement('child'));
+            ctx.lifecycle.handleFocusIn(child as unknown as HTMLElement, []);
+            setActiveElement(child);
+            return { element, loop, child };
+        }
+
+        it('deactivates the loop, as the mouse, on a pointerdown outside it', () => {
+            const { loop } = activeLoop();
+            const deactivated = vi.fn();
+            loop.on('deactivate', deactivated);
+            const outside = ctx.body.append(new FakeElement('outside'));
+
+            ctx.lifecycle.reconcilePointerOutside(outside as unknown as Node);
+
+            expect(loop.state).toBe('registered');
+            expect(deactivated).toHaveBeenCalledWith(expect.objectContaining({ reason: 'mouse' }));
+        });
+
+        it('leaves it active for a pointerdown inside it', () => {
+            const { loop, child } = activeLoop();
+
+            ctx.lifecycle.reconcilePointerOutside(child as unknown as Node);
+
+            expect(loop.state).toBe('active');
+        });
+
+        // a toolbar, and a panel opened from one of its buttons (its exit target)
+        function panelFromToolbar() {
+            const toolbar = createLoop(ctx, 'toolbar', { closeOnPointerOutside: true });
+            const button = toolbar.element.append(new FakeElement('button'));
+            const panel = activeLoop({ exitSelector: button as unknown as HTMLElement });
+            return { toolbar, button, panel };
+        }
+
+        it('is nested in the loop its exit target is in', () => {
+            const { toolbar, panel } = panelFromToolbar();
+
+            expect(ctx.lifecycle.parentOf(panel.loop)).toBe(toolbar.loop);
+        });
+
+        it('leaves clicks in the loops it is nested in to their controls', () => {
+            const { button, panel } = panelFromToolbar();
+
+            ctx.lifecycle.reconcilePointerOutside(button as unknown as Node);
+
+            expect(panel.loop.state).toBe('active');
+        });
+
+        it('stays open underneath while focus is elsewhere in its group', () => {
+            vi.useFakeTimers();
+            try {
+                const { toolbar, button, panel } = panelFromToolbar();
+                // a menu opened from the panel
+                const menu = createLoop(ctx, 'menu', { exitSelector: panel.child as unknown as HTMLElement });
+                const item = menu.element.append(new FakeElement('item'));
+                vi.advanceTimersByTime(201);
+
+                ctx.lifecycle.handleFocusIn(button as unknown as HTMLElement, []);
+                expect(toolbar.loop.state).toBe('active');
+                expect(panel.loop.state).toBe('active');
+                vi.advanceTimersByTime(201);
+
+                ctx.lifecycle.handleFocusIn(item as unknown as HTMLElement, []);
+                expect(menu.loop.state).toBe('active');
+                expect(toolbar.loop.state).toBe('active');
+                expect(panel.loop.state).toBe('active');
+
+                // a click in the menu is inside the panel's group
+                ctx.lifecycle.reconcilePointerOutside(item as unknown as Node);
+                expect(panel.loop.state).toBe('active');
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('closes the whole group on a click outside it', () => {
+            const { toolbar, button, panel } = panelFromToolbar();
+            ctx.lifecycle.handleFocusIn(button as unknown as HTMLElement, []);
+            const closed = vi.fn();
+            panel.loop.on('deactivate', closed);
+
+            ctx.lifecycle.reconcilePointerOutside(ctx.body.append(new FakeElement('outside')) as unknown as Node);
+
+            expect(panel.loop.state).toBe('registered');
+            expect(toolbar.loop.state).toBe('registered');
+            expect(closed).toHaveBeenCalledWith(expect.objectContaining({ reason: 'mouse' }));
+        });
+
+        it('closes when focus moves outside its group, even while open underneath', () => {
+            vi.useFakeTimers();
+            try {
+                const { panel } = panelFromToolbar();
+                const menu = createLoop(ctx, 'menu', { exitSelector: panel.child as unknown as HTMLElement });
+                const item = menu.element.append(new FakeElement('item'));
+                vi.advanceTimersByTime(201);
+                ctx.lifecycle.handleFocusIn(item as unknown as HTMLElement, []);
+                vi.advanceTimersByTime(201);
+                const closed = vi.fn();
+                panel.loop.on('deactivate', closed);
+
+                // the menu closed and focus went elsewhere
+                ctx.lifecycle.handleFocusIn(ctx.body.append(new FakeElement('grid')) as unknown as HTMLElement, []);
+
+                expect(panel.loop.state).toBe('registered');
+                expect(closed).toHaveBeenCalledWith(expect.objectContaining({ reason: 'focus-transfer' }));
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('returns focus to the loop it is nested in, when a click closing it leaves focus nowhere', () => {
+            vi.useFakeTimers();
+            try {
+                const { panel } = panelFromToolbar();
+                const menu = createLoop(ctx, 'menu', { exitSelector: panel.child as unknown as HTMLElement });
+                const item = menu.element.append(new FakeElement('item'));
+                vi.advanceTimersByTime(201);
+                ctx.lifecycle.handleFocusIn(item as unknown as HTMLElement, []);
+                setActiveElement(item);
+
+                // an item chosen with the mouse: the menu hides itself
+                ctx.lifecycle.deactivate(menu.element as unknown as HTMLElement, { source: 'mouse' });
+                vi.advanceTimersByTime(0);
+
+                expect(document.activeElement).toBe(panel.child);
+                expect(ctx.modes.restoreDefaultFocusControl).not.toHaveBeenCalled();
+                expect(panel.loop.state).toBe('active');
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('puts focus back into an open loop when its focused control is removed', () => {
+            vi.useFakeTimers();
+            try {
+                const { element, loop, child } = activeLoop();
+                vi.advanceTimersByTime(201);
+
+                // the view re-rendered: the focused control is gone
+                child.isConnected = false;
+                setActiveElement(ctx.body);
+                ctx.lifecycle.handleFocusOut({ target: child, relatedTarget: null } as unknown as FocusEvent);
+                vi.advanceTimersByTime(0);
+
+                expect(loop.state).toBe('active');
+                expect(ctx.navigator.findFocusableElement).toHaveBeenCalledWith(element);
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('leaves loops without the option alone', () => {
+            const { element, loop } = createLoop(ctx, 'loop');
+            const child = element.append(new FakeElement('child'));
+            ctx.lifecycle.handleFocusIn(child as unknown as HTMLElement, []);
+
+            ctx.lifecycle.reconcilePointerOutside(ctx.body.append(new FakeElement('outside')) as unknown as Node);
+
+            expect(loop.state).toBe('active');
+        });
+
+        it('puts focus on the default control when the click left it in the closed loop', () => {
+            vi.useFakeTimers();
+            try {
+                const { loop } = activeLoop();
+
+                // a click on something that can't take focus
+                ctx.lifecycle.reconcilePointerOutside(ctx.body.append(new FakeElement('background')) as unknown as Node);
+                vi.advanceTimersByTime(0);
+
+                expect(loop.state).toBe('registered');
+                expect(ctx.modes.restoreDefaultFocusControl).toHaveBeenCalled();
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('leaves focus where the click put it', () => {
+            vi.useFakeTimers();
+            try {
+                activeLoop();
+                const input = ctx.body.append(new FakeElement('input'));
+
+                ctx.lifecycle.reconcilePointerOutside(input as unknown as Node);
+                setActiveElement(input);  // the click focused it
+                vi.advanceTimersByTime(0);
+
+                expect(ctx.modes.restoreDefaultFocusControl).not.toHaveBeenCalled();
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+    });
 });

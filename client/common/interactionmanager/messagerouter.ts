@@ -13,6 +13,7 @@ export class FocusLoopMessageRouter {
     private windowBridge: WindowBridge;
     private handlers: { [key: string]: FocusLoopMessageRegistration } = {};
     private fromBroadcast = false;
+    private broadcastSource: MessageEventSource | null = null;
 
     constructor(windowBridge: WindowBridge) {
         this.windowBridge = windowBridge;
@@ -33,12 +34,14 @@ export class FocusLoopMessageRouter {
                 return;
 
             this.setFromBroadcast(true);
+            this.broadcastSource = event.source;
             try {
                 const args = Array.isArray(data.args) ? data.args : [];
                 registration.handler(...args);
             }
             finally {
                 this.setFromBroadcast(false);
+                this.broadcastSource = null;
             }
         });
     }
@@ -49,6 +52,11 @@ export class FocusLoopMessageRouter {
 
     isFromBroadcast(): boolean {
         return this.fromBroadcast;
+    }
+
+    /** the window the message being handled came from */
+    getBroadcastSource(): MessageEventSource | null {
+        return this.broadcastSource;
     }
 
     private shouldHandle(target: FocusLoopMessageTarget): boolean {

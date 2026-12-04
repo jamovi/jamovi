@@ -22,6 +22,8 @@ export class FocusLoop extends EventEmitter implements IFocusLoopOptions {
     allowKeyPaths?: boolean;
     needsDeactivate?: boolean;
     inertWhenInactive?: boolean;
+    closeOnPointerOutside?: boolean;
+    parts: HTMLElement[] = [];
     state: FocusLoopState = 'registered';
     private readonly controller: FocusLoopController;
 
@@ -31,6 +33,19 @@ export class FocusLoop extends EventEmitter implements IFocusLoopOptions {
         this.modalId = modalId;
         this.controller = controller;
         Object.assign(this, options);
+        this.parts = [...(options.parts ?? [])];
+    }
+
+    /** the loop's root, then its parts */
+    get elements(): HTMLElement[] {
+        return [this.element, ...this.parts];
+    }
+
+    /** whether a node is inside the loop: in its root or one of its parts */
+    contains(node: Node | null): boolean {
+        if (!node)
+            return false;
+        return this.element.contains(node) || this.parts.some(part => part.contains(node));
     }
 
     get initialFocusMode(): FocusMode | undefined {
