@@ -143,6 +143,7 @@ export class InteractionManager extends EventEmitter {
         });
         this.loopRegistry.setElementHandlers({
             keyDown: this.keyboardNavigation.keyPressHandler,
+            exitKeyDown: this.keyboardNavigation.exitKeyHandler,
             mouseMove: this.eventController.mouseMoveHandler,
         });
         this.registerMessageHandlers();
@@ -386,12 +387,14 @@ export class InteractionManager extends EventEmitter {
         item.addEventListener('mouseleave', clearTimer);
     }
 
-    private processKeyInActiveModal(keyObj: KeyPressType): boolean {
+    private processKeyInActiveModal(keyObj: KeyPressType, typing = false): boolean {
         if (this.messageRouter.isFromBroadcast() && !this.windowBridge.isMainWindow)
             return false;
 
         const modalId = this.lifecycle.activeModal ? this.lifecycle.activeModal.modalId : -1;
-        return this.shortcuts.processKey(keyObj, modalId);
+        // a key passed on from a frame says which, for the shortcut
+        const fromWindow = this.messageRouter.isFromBroadcast() ? this.messageRouter.getBroadcastSource() : null;
+        return this.shortcuts.processKey(keyObj, modalId, typing, { fromWindow });
     }
 
     /**
