@@ -27,6 +27,8 @@ import Instance from './instance';
 import Notify from './notification';
 import { UserFacingError } from './errors';
 import interactionManager, { keyTips, shortcuts } from '../common/interactionmanager';
+import { AuxShell, createAuxViews } from './auxiliary';
+import SplitButton from './auxiliary/splitbutton';
 
 import './utils/headeralert';
 import type { HeaderAlert } from './utils/headeralert';
@@ -42,7 +44,9 @@ import type { InfoBox } from './infobox';
 
 import keyboardJS  from 'keyboardjs';
 import HighContrast from '../common/highcontrast';
-import Store from './store';
+import type { IModuleLibrary } from './modulelibrary';
+import ModulesAuxView from './auxiliary/entries/modules/view';
+import AnalysesAuxView from './auxiliary/entries/analyses/view';
 import { relocate } from './relocate';
 
 declare global {
@@ -165,15 +169,11 @@ keyboardJS.Keyboard.prototype.resume = function(key) {
 
 const instance = new Instance(coms);
 
-const store = new Store(instance.settings(), instance.modules());
-store.classList.add('jmv-store');
-document.body.append(store);
-
 let dataSetModel = instance.dataSetModel();
 let analyses = instance.analyses();
 
 let backstageModel = new BackstageModel(instance);
-let ribbonModel = new RibbonModel(instance.modules(), instance.settings(), store);
+let ribbonModel = new RibbonModel(instance.modules(), instance.settings());
 
 // this is passing over a context boundary, so can't pass complex objects
 host.setDialogProvider({ showDialog: (op:string, options: IShowDialogOptions) => backstageModel.showDialog(op, options) });
@@ -260,23 +260,20 @@ const highContrast = new HighContrast(document.body, document.body, () => {
         .silky-bs-fslist-entry-icon,
         .jmv-ribbon-button-icon, 
         .jmv-column-header-icon,
-        .jmv-store-module-icon,
         .measure-type-icon,
         .silky-bs-flist-item-folder-browse-icon,
-        .silky-bs-fslist-browser-check-button,
-        .jmv-ribbon-appmenu-icon,
-        .jmv-ribbon-appmenu-back-button > div
+        .silky-bs-fslist-browser-check-button
         `);
 }, () => {
     return document.body.querySelectorAll(`
         .silky-bs-logo,
-        .jmv-ribbon-fullscreen,
-        .jmv-store-header-logo,
         .silky-bs-back-button > div
         `);
 }, true);
 
 ready(async() => {
+    let auxShell: AuxShell | null = null;
+
     if (navigator.platform === 'Win32')
         document.body.classList.add('windows');
     else if (navigator.platform == 'MacIntel')
@@ -323,11 +320,11 @@ ready(async() => {
     }, _('Focus on the variable setup'));
     shortcuts.register('Alt+KeyM', () => { // navigate to Application menu
         interactionManager.setMode('keyboard');
-        ribbon.appMenu.toggleMenu(false);
-    }, _('Open application menu'));
+        auxShell?.showView('settings');
+    }, _('Open the settings'));
     shortcuts.register('Alt+KeyL', () => { // navigate to Modules library
         interactionManager.setMode('keyboard');
-        ribbonModel.getTab('analyses').store.show(1);
+        auxShell?.showView('modules');
     }, _('Open the jamovi module library'));
     shortcuts.register('Alt+ArrowLeft', () => { // navigate to Options panel
         let iframe = document.querySelector(`.results-loop-highlighted-item > iframe`);
@@ -532,7 +529,9 @@ ready(async() => {
         }
     });
 
-    ribbon.addEventListener('toggle-screen-state', () => {
+    // the aux toolbar's split screen button: shows both the data and the
+    // results, or hides the side whose tab isn't selected
+    const toggleScreenState = () => {
         if (forcedFullScreen)
             return;
 
@@ -553,12 +552,12 @@ ready(async() => {
         }
         else
             splitPanel.setMode('mixed');
-    });
+    };
 
-    splitPanel.addPanel('main-table', { adjustable: true, fixed: false, anchor: 'left' });
-    splitPanel.addPanel('main-options', { adjustable: false, fixed: true, anchor: 'right', visible: false });
+    splitPanel.addPanel('main-table', { adjustable: true, fixed: false, anchor: 'left', role: 'data', placement: 'left' });
+    splitPanel.addPanel('main-options', { adjustable: false, fixed: true, anchor: 'right', visible: false, role: 'options', placement: 'center' });
     
-    let resultsPanel = splitPanel.addPanel('results', { adjustable: true, fixed: true, anchor: 'right' });
+    let resultsPanel = splitPanel.addPanel('results', { adjustable: true, fixed: true, anchor: 'right', role: 'results', placement: 'right' });
     let resultsView = new ResultsView();
     resultsView.setAttribute('role', 'region');
     resultsView.setAttribute('aria-label', 'Analyses Results');
@@ -728,6 +727,50 @@ ready(async() => {
 
     let selection = new Selection(dataSetModel);
     let viewController = new ViewController(dataSetModel, selection, instance.settings());
+
+    auxShell = new AuxShell(splitPanel, createAuxViews(instance, selection), { reorderable: false });
+    auxShell.mount();
+    auxShell.initialise();
+
+    // the module library is the aux panel's modules view
+    const modulesView = auxShell.views.find(view => view.id === 'modules');
+    const library: IModuleLibrary = {
+        show: (filter, searchTerm = '') => {
+            if (modulesView instanceof ModulesAuxView)
+                modulesView.showFiltered(filter, searchTerm);
+            auxShell?.showView('modules');
+        },
+    };
+
+    // Alt, M opens the settings, as it did the application menu they replaced
+    const settingsButton = auxShell.toolbar.buttons.get('settings');
+    if (settingsButton !== undefined) {
+        keyTips.register(settingsButton, {
+            key: 'M',
+            position: { x: '50%', y: '0%' },
+            action: () => auxShell?.showView('settings'),
+        });
+    }
+
+    // the split screen button sits above the settings, its icon following
+    // the split panel's mode and the selected tab
+    const splitButton = new SplitButton(toggleScreenState);
+    auxShell.toolbar.addAction(splitButton.element);
+    const updateSplitButton = () => splitButton.update(splitPanel.mode, ribbonModel.get('selectedTab') ?? '');
+    updateSplitButton();
+    splitPanel.addEventListener('mode-changed', updateSplitButton);
+    ribbonModel.on('change:selectedTab', updateSplitButton);
+    keyTips.register(splitButton.element, {
+        key: 'S',
+        position: { x: '50%', y: '0%' },
+        action: toggleScreenState,
+        label: _('Toggle screen state'),
+    });
+
+    // the analyses panel's + goes to the library's modules to install
+    const analysesView = auxShell.views.find(view => view.id === 'analyses');
+    if (analysesView instanceof AnalysesAuxView)
+        analysesView.onAddModules = () => library.show('not-installed');
 
     let mainTable = new TableView(dataSetModel, viewController, instance.settings());
     mainTable.id = 'spreadsheet';
@@ -917,7 +960,7 @@ ready(async() => {
         }
     });
 
-    let optionspanel = new OptionsPanel(document.querySelector('#main-options'), instance, host.analysisUIUrl, store);
+    let optionspanel = new OptionsPanel(document.querySelector('#main-options'), instance, host.analysisUIUrl, library);
     optionspanel.setDataSetModel(dataSetModel);
     optionspanel.el.addEventListener('splitpanel-hide', () =>  window.focus() );
 
@@ -931,7 +974,6 @@ ready(async() => {
     ribbon.addEventListener('notification', (event: CustomEvent) => notifications.notify(event.detail));
     editor.addEventListener('notification', (event: CustomEvent) => notifications.notify(event.detail));
     backstageModel.on('notification', note => notifications.notify(note));
-    store.addEventListener('notification', (event: CustomEvent) => notifications.notify(event.detail));
 
     dataSetModel.on('change:edited', event => {
         host.setEdited(dataSetModel.attributes.edited);
