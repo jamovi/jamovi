@@ -922,4 +922,75 @@ describe('FocusLoopLifecycle', () => {
         ctx.lifecycle.activate(allowingModal.element as unknown as HTMLElement, { withMouse: true });
         expect(ctx.lifecycle.activeModalAllowsKeyPaths()).toBe(true);
     });
+
+    describe('loop parts', () => {
+
+        function createLoopWithPart(options = {}) {
+            const part = ctx.body.append(new FakeElement('part'));
+            part.classList.add('menu-level');
+            const { element, loop } = createLoop(ctx, 'loop', { ...options, parts: [ part as unknown as HTMLElement ] });
+            return { element, loop, part };
+        }
+
+        it('activates the loop from focus in a part', () => {
+            const { loop, part } = createLoopWithPart();
+            const control = part.append(new FakeElement('control'));
+
+            ctx.lifecycle.handleFocusIn(control as unknown as HTMLElement, []);
+
+            expect(loop.state).toBe('active');
+        });
+
+        it('stays active as focus moves between the root and a part', () => {
+            vi.useFakeTimers();
+            try {
+                const { element, loop, part } = createLoopWithPart();
+                const inRoot = element.append(new FakeElement('in-root'));
+                const inPart = part.append(new FakeElement('in-part'));
+                const deactivated = vi.fn();
+                loop.on('deactivate', deactivated);
+
+                ctx.lifecycle.handleFocusIn(inRoot as unknown as HTMLElement, []);
+                vi.advanceTimersByTime(201);
+                ctx.lifecycle.handleFocusIn(inPart as unknown as HTMLElement, []);
+
+                expect(loop.state).toBe('active');
+                expect(deactivated).not.toHaveBeenCalled();
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('deactivates when focus leaves both the root and its parts', () => {
+            vi.useFakeTimers();
+            try {
+                const { loop, part } = createLoopWithPart();
+                const inPart = part.append(new FakeElement('in-part'));
+                const outside = ctx.body.append(new FakeElement('outside'));
+
+                ctx.lifecycle.handleFocusIn(inPart as unknown as HTMLElement, []);
+                vi.advanceTimersByTime(201);
+                ctx.lifecycle.handleFocusIn(outside as unknown as HTMLElement, []);
+
+                expect(loop.state).toBe('registered');
+            }
+            finally {
+                vi.useRealTimers();
+            }
+        });
+    });
+
+    it('puts focus back on the default control when closing to the default mode', () => {
+        const { element, loop } = createLoop(ctx, 'loop', { closeFocusMode: 'default' });
+        const child = element.append(new FakeElement('child'));
+        ctx.lifecycle.handleFocusIn(child as unknown as HTMLElement, []);
+        setActiveElement(child);
+
+        ctx.lifecycle.deactivate(element as unknown as HTMLElement, { source: 'programmatic' });
+
+        expect(loop.state).toBe('registered');
+        expect(ctx.modes.restoreDefaultFocusControl).toHaveBeenCalled();
+    });
 });
+

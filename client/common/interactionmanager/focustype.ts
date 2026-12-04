@@ -19,6 +19,8 @@ export interface IFocusLoopOptions {
     allowKeyPaths?: boolean;
     needsDeactivate?: boolean;
     inertWhenInactive?: boolean;
+    /** elements outside the root that are part of the loop too, in tab order after it */
+    parts?: HTMLElement[];
 }
 
 export type FocusLoopDeactivateCause = 'mouse' | 'programmatic' | 'focus-transfer';

@@ -642,6 +642,57 @@ arrow aliases:
 Inline aliases follow text direction. In RTL, physical left/right arrows are
 mapped to the opposite inline direction.
 
+Exit keys are checked as the key travels down to the focused control (a
+capture listener on the loop), in every focus mode, so:
+
+  - a control inside the loop cannot stop an exit key with stopPropagation()
+  - a loop reached with the mouse (default mode) can be left from the
+    keyboard too
+
+The key then carries on to the control and the page as usual. Exit keys are
+left alone when:
+
+  - the focused control reserves the key (Left and Right in a text box, so
+    InlineArrowLeft moves the cursor there rather than leaving a menu)
+  - the key is Escape and the focused control's popup is open
+    (aria-expanded="true"), so Escape goes to the control first. If the
+    control takes it (calls preventDefault(), as a dropdown closing does), the
+    loop stays; if not (a menu item with its submenu open), the loop is left
+    as the key comes back up
+
+With KeyTips showing, the loop is still asked first. It can decline by
+cancelling its deactivate (the backstage does while the KeyTip path is inside
+it), and Escape then steps back along the KeyTip path instead.
+
+Exit keys apply to the innermost loop around the focus, so Escape in a
+submenu leaves the submenu, not the whole menu.
+
+closeFocusMode: 'default' puts focus back on the default focus control
+(interactionManager.setDefaultFocusControl()) when the loop closes without
+passing focus to an exit selector, even if the mode was already default.
+
+
+Loop parts
+----------
+
+A loop is one root element, but some regions belong together without
+sharing a parent, such as a toolbar and a row of fields elsewhere in the
+page. The parts option adds elements outside the root to the loop:
+
+  interactionManager.registerLoop(toolbar, {
+      parts: [ fieldRow ],
+      exitKeys: ['Escape'],
+      closeFocusMode: 'default',
+  });
+
+Each part is treated as inside the loop: focus in a part activates the loop,
+moving between the root and its parts keeps it active, and the loop
+deactivates only when focus leaves all of them. Tab goes through the root's
+controls, then each part's in the order given, then round again; the arrow
+keys move between them by geometry; exit keys work in any of them.
+registry.findLoop() returns the loop for a part as well as for the root.
+parts is a JavaScript option only; it has no fl- attribute.
+
 
 KeyTips
 -------

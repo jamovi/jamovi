@@ -142,6 +142,7 @@ export class InteractionManager extends EventEmitter {
         });
         this.loopRegistry.setElementHandlers({
             keyDown: this.keyboardNavigation.keyPressHandler,
+            exitKeyDown: this.keyboardNavigation.exitKeyHandler,
             mouseMove: this.eventController.mouseMoveHandler,
         });
         this.registerMessageHandlers();
