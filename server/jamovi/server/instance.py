@@ -393,9 +393,12 @@ class Instance:
             changed = set(map(lambda x: x.name, dataset))
 
         for analysis in self._project.analyses:
-            using = analysis.get_using()
+            # an addon is only sent the variables its parent uses (see
+            # Options.addon_pb()), so a change to a variable only an addon
+            # uses changes nothing. it's still renamed in the addon's options
+            using = analysis.get_using(include_addons=False)
             using_and_changed = using & changed
-            if not using.isdisjoint(renamed):
+            if not analysis.get_using().isdisjoint(renamed):
                 analysis.notify_changes(using_and_changed, renamed)
             elif using_and_changed:
                 analysis.notify_changes(using_and_changed)
@@ -1404,7 +1407,8 @@ class Instance:
                     analysis_to_delete.reset_options(request.revision)
                     self._coms.send(analysis_to_delete.results, self._instance_id, request, True)
             else:
-                analysis.set_options(request.options, request.changed, request.revision, request.enabled)
+                analysis.set_options(request.options, request.changed, request.revision, request.enabled,
+                                     remove_addons=request.removeAddons)
                 self._coms.send(None, self._instance_id, request, True)
         else:  # create analysis
             try:
@@ -1453,6 +1457,7 @@ class Instance:
                         response.instanceId = self.id
                         response.analysisId = analysis.id
                         response.options.ParseFromString(analysis.options.as_bytes())
+                        analysis.write_addons_pb(response)
                         response.index = request.index
                         response.status = jcoms.AnalysisStatus.Value('ANALYSIS_NONE')
                         self._coms.send(response, self._instance_id, request, True)
@@ -1518,6 +1523,7 @@ class Instance:
                 # analysis.results is read from a file, and can't be trusted
                 analysis_pb.enabled = analysis.enabled
                 analysis_pb.arbitraryCode = analysis.arbitrary_code
+                analysis.write_addons_pb(analysis_pb)
 
         self._coms.send(response, self._instance_id, request)
 
@@ -1830,6 +1836,10 @@ class Instance:
             analysis_pb.menuTitle = analysis.menuTitle
             analysis_pb.menuSubtitle = analysis.menuSubtitle
             analysis_pb.category = analysis.category
+            for (addon_ns, addon_name) in analysis.addons:
+                addon_pb = analysis_pb.addons.add()
+                addon_pb.ns = addon_ns
+                addon_pb.name = addon_name
 
 
     def terminate(self, message, cause=''):
