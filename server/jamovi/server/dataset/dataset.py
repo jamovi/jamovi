@@ -82,15 +82,58 @@ class DataSet(Protocol):
         raise NotImplementedError
 
     @abstractmethod
-    def get_index_ex_filtered(self, index: int) -> int:
-        raise NotImplementedError
-
-    @abstractmethod
-    def get_indices_ex_filtered(self, row_start: int, row_count: int) -> Iterable[int]:
-        raise NotImplementedError
-
-    @abstractmethod
     def refresh_filter_state(self) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def refresh_view_order(self, sort_keys: list[tuple[int, bool]], ex_filtered: bool,
+            search: tuple[str, list[int], bool] | None = None,
+            terms: Iterable[tuple] = ()) -> bool:
+        """rebuild the view order: the data set rows displayed, in the order
+        they're displayed. sort_keys are (column id, descending) pairs,
+        ex_filtered omits filtered rows, and search (text, column ids, whole
+        cell) omits rows not matching, as do terms (column id, text, whole
+        cell), all of which must match; a term with (labels, missing) after it
+        matches the rows with one of those level labels, or no value when
+        missing is set. returns whether it changed"""
+        raise NotImplementedError
+
+    @abstractmethod
+    def update_view_order(self, ex_filtered: bool,
+            search: tuple[str, list[int], bool] | None = None,
+            terms: Iterable[tuple] = ()) -> bool:
+        """update the rows displayed, without moving those that remain
+        (new rows go last). returns whether it changed"""
+        raise NotImplementedError
+
+    @abstractmethod
+    def count_levels(self, column_id: int, ex_filtered: bool,
+            search: tuple[str, list[int], bool] | None = None,
+            terms: Iterable[tuple] = ()) -> list[int]:
+        """each level's number of rows matching search and terms, in level
+        order, then the rows with no value"""
+        raise NotImplementedError
+
+    @abstractmethod
+    def is_view_order_sorted(self, sort_keys: list[tuple[int, bool]]) -> bool:
+        """whether the rows displayed are in the order of sort_keys"""
+        raise NotImplementedError
+
+    @property
+    @abstractmethod
+    def view_row_count(self) -> int:
+        """the number of data set rows displayed"""
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_data_indices(self, view_start: int, view_count: int) -> list[int]:
+        """the data set rows displayed at a range of view rows (only those
+        less than view_row_count)"""
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_view_indices(self, data_indices: Iterable[int]) -> list[int]:
+        """the view rows displaying data set rows (omitting those not displayed)"""
         raise NotImplementedError
 
     @abstractmethod
