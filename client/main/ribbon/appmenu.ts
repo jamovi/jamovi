@@ -73,7 +73,7 @@ export class AppMenuButton extends EventDistributor {
         let $menu = h('div', { class: 'jmv-ribbon-appmenu-menu' });
         this.$menuPanel.append($menu);
 
-        this.loop = interactionManager.registerLoop(this.$menuPanel, { level: 1, exitSelector: '.jmv-ribbon-appmenu' } );
+        this.loop = interactionManager.registerLoop(this.$menuPanel, { level: 1, exitSelector: '.jmv-ribbon-appmenu', exitKeys: [ 'Escape' ] } );
         this.loop.on('deactivate', () => {
             this.hide();
         });
