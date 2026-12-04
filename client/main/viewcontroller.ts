@@ -10,7 +10,7 @@ import ActionHub from './actionhub';
 
 import interactionManager from '../common/interactionmanager';
 import { EventEmitter } from 'tsee';
-import DataSetViewModel, { Column, ColumnType, MeasureType } from './dataset';
+import DataSetViewModel, { Column, ColumnType, MeasureType, SortKey } from './dataset';
 import Selection, { ISelection } from './selection';
 import Settings from './settings';
 import MsgDialog from '../common/msgdialog';
@@ -67,7 +67,7 @@ class ViewController extends EventEmitter {
         keyboardJS.bind('', event => this._notEditingKeyPress(event));
 
         this.model.on('dataSetLoaded', this._dataSetLoaded, this);
-        this.model.on('change:changesCount change:changesPosition', event => this.enableDisableActions());
+        this.model.on('change:changesCount change:changesPosition change:sortKeys change:search', event => this.enableDisableActions());
 
         ActionHub.get('delVar').on('request', () => this._deleteColumns());
         ActionHub.get('delRow').on('request', this._deleteRows, this);
@@ -104,6 +104,10 @@ class ViewController extends EventEmitter {
                 item.parentId = column.id;
             }, 'right');
         });
+
+        ActionHub.get('sort').on('request', () => this._sortSelection());
+        ActionHub.get('search').on('request', () => this.emit('toggleSearch'));
+        ActionHub.get('searchColumn').on('request', () => this.emit('openSearch', this._selectionSortIds()));
 
         ActionHub.get('toggleFilterVisible').on('request', () => {
             this.model.toggleFilterVisibility();
@@ -154,14 +158,20 @@ class ViewController extends EventEmitter {
 
         let columns = this.selection.currentSelectionToColumns();
         let hasFilters = columns.some(a => a.columnType === 'filter');
+        let sorted = this.model.isSorted();
 
-        ActionHub.get('delRow').set('enabled', selection.top <= dataSetBounds.bottom);
+        ActionHub.get('delRow').set('enabled', selection.top <= dataSetBounds.bottom && ! sorted);
         ActionHub.get('delVar').set('enabled', selection.left <= dataSetBounds.right);
         ActionHub.get('insertVar').set('enabled', selection.right <= dataSetBounds.right && hasFilters === false);
         ActionHub.get('insertComputed').set('enabled', selection.right <= dataSetBounds.right && hasFilters === false);
         ActionHub.get('insertRecoded').set('enabled',  selection.right <= dataSetBounds.right && hasFilters === false);
         ActionHub.get('insertOutput').set('enabled',  selection.right <= dataSetBounds.right && hasFilters === false);
-        ActionHub.get('insertRow').set('enabled', selection.rowNo <= dataSetBounds.bottom);
+        ActionHub.get('insertRow').set('enabled', selection.rowNo <= dataSetBounds.bottom && ! sorted);
+        // rows appended while searching would be blank, so wouldn't match, and wouldn't be shown
+        ActionHub.get('appendRow').set('enabled', ! this.model.isSearching());
+        let sortable = columns.some(column => this._isSortable(column));
+        ActionHub.get('sort').set('enabled', sortable);
+        ActionHub.get('searchColumn').set('enabled', sortable);
         ActionHub.get('cut').set('enabled', hasFilters === false);
         ActionHub.get('paste').set('enabled', hasFilters === false);
         ActionHub.get('compute').set('enabled', hasFilters === false);
@@ -170,6 +180,79 @@ class ViewController extends EventEmitter {
         ActionHub.get('undo').set('enabled', this.model.attributes.changesPosition > 0);
         ActionHub.get('redo').set('enabled', this.model.attributes.changesPosition < (this.model.attributes.changesCount - 1));
         ActionHub.get('toggleFilterVisible').set('enabled', this.model.filterCount() > 0);
+    }
+
+    _isSortable(column: Column): boolean {
+        return column.columnType !== ColumnType.NONE;
+    }
+
+    async setSort(sortKeys: SortKey[]) {
+        try {
+            await this.model.setSort(sortKeys);
+        }
+        catch (error) {
+            this._notifyEditProblem({
+                title: error.message,
+                message: error.cause,
+                type: 'error',
+            });
+        }
+    }
+
+    _selectionSortIds(): number[] {
+        // in the order the columns were selected
+        return this.selection.currentSelectionToColumnsInSelectionOrder()
+            .filter(column => this._isSortable(column))
+            .map(column => column.id);
+    }
+
+    _sortSelection() {
+        let sortKeys = this.model.attributes.sortKeys;
+        let ids = this._selectionSortIds();
+        if (ids.length === 0)
+            return;
+
+        // sorting by what's already the sort flips it, so sort can be pressed
+        // again for descending
+        if (ids.length === sortKeys.length && sortKeys.every(key => ids.includes(key.columnId)))
+            this.setSort(sortKeys.map(key => ({ columnId: key.columnId, descending: ! key.descending })));
+        else
+            this.setSort(ids.map(id => ({ columnId: id, descending: false })));
+    }
+
+    sortColumn(columnId: number, only: boolean = false) {
+        // a sorted column is flipped, retaining its priority
+        let sortKeys = this.model.attributes.sortKeys;
+        let sortKey = sortKeys.find(key => key.columnId === columnId);
+        if (only && ! (sortKey && sortKeys.length === 1))
+            this.setSort([ sortKey ?? { columnId, descending: false } ]);
+        else if (sortKey)
+            this.setSort(sortKeys.map(key => key === sortKey ? { columnId, descending: ! key.descending } : key));
+        else
+            this.setSort([ ...sortKeys, { columnId, descending: false } ]);
+    }
+
+    removeSort(columnId: number) {
+        this.setSort(this.model.attributes.sortKeys.filter(key => key.columnId !== columnId));
+    }
+
+    moveSort(from: number, to: number) {
+        let sortKeys = [ ...this.model.attributes.sortKeys ];
+        sortKeys.splice(to, 0, ...sortKeys.splice(from, 1));
+        this.setSort(sortKeys);
+    }
+
+    async resort() {
+        try {
+            await this.model.resort();
+        }
+        catch (error) {
+            this._notifyEditProblem({
+                title: error.message,
+                message: error.cause,
+                type: 'error',
+            });
+        }
     }
 
     async _toggleFilterEditor() {
@@ -648,7 +731,9 @@ class ViewController extends EventEmitter {
             if (n === undefined)
                 return;
 
-            let rowStart = this.model.visibleRowCount();
+            // a sorted view's rows aren't the data's, so append after the
+            // data's last row
+            let rowStart = this.model.isSorted() ? this.model.get('rowCount') : this.model.visibleRowCount();
             await this.model.insertRows([{ rowStart: rowStart, rowCount: n }]);
             interactionManager.announce(n_('One row appended.', '{n} rows appended.', n, { n }));
         }

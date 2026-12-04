@@ -10,6 +10,10 @@
 #include <set>
 #include <iomanip>
 #include <cmath>
+#include <cstdlib>
+#include <algorithm>
+#include <vector>
+#include <string>
 
 #include "dataset.h"
 
@@ -935,8 +939,233 @@ void ColumnW::_transferLevels(ColumnW &dest, ColumnW &src)
     }
 }
 
+static vector<double> rankStrings(vector<string> values)
+{
+    // the rank of each string, ignoring case (equal strings rank equally)
+    // shortcut: folds ASCII only, by code point, so accented letters sort
+    // after z; a collation library would be needed for language aware order
+    for (string &value : values)
+    {
+        for (char &c : value)
+        {
+            if (c >= 'A' && c <= 'Z')
+                c += 'a' - 'A';
+        }
+    }
+
+    vector<string> sorted = values;
+    sort(sorted.begin(), sorted.end());
+    sorted.erase(unique(sorted.begin(), sorted.end()), sorted.end());
+
+    vector<double> ranks(values.size());
+    for (size_t i = 0; i < values.size(); i++)
+        ranks[i] = lower_bound(sorted.begin(), sorted.end(), values[i]) - sorted.begin();
+    return ranks;
+}
+
+vector<double> ColumnW::sortKeys(bool descending)
+{
+    // keys for sorting the column's rows; missing values sort last.
+    // ordinal columns sort by the order of their levels, other text
+    // columns by their labels, and other columns by their values
+
+    int n = rowCount();
+    vector<double> keys(n);
+    double sign = descending ? -1 : 1;
+
+    if (dataType() == DataType::DECIMAL)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            double value = raw<double>(i);
+            keys[i] = std::isnan(value) ? INFINITY : sign * value;
+        }
+    }
+    else if (dataType() == DataType::TEXT && measureType() == MeasureType::ID)
+    {
+        vector<string> values(n);
+        for (int i = 0; i < n; i++)
+            values[i] = raws(i);
+        vector<double> ranks = rankStrings(values);
+        for (int i = 0; i < n; i++)
+            keys[i] = values[i].empty() ? INFINITY : sign * ranks[i];
+    }
+    else
+    {
+        ColumnStruct *s = struc();
+        Level *levels = _mm->resolve(s->levels);
+        int nLevels = s->levelsUsed;
+
+        // the key for each level's value
+        map<int, double> levelKeys;
+        if (nLevels > 0 && (measureType() == MeasureType::ORDINAL || dataType() == DataType::TEXT))
+        {
+            if (measureType() == MeasureType::ORDINAL)
+            {
+                for (int i = 0; i < nLevels; i++)
+                    levelKeys[levels[i].value] = i;
+            }
+            else
+            {
+                vector<string> labels(nLevels);
+                for (int i = 0; i < nLevels; i++)
+                    labels[i] = _mm->resolve(levels[i].label);
+                vector<double> ranks = rankStrings(labels);
+                for (int i = 0; i < nLevels; i++)
+                    levelKeys[levels[i].value] = ranks[i];
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            int value = raw<int>(i);
+            if (value == INT_MIN)
+            {
+                keys[i] = INFINITY;
+                continue;
+            }
+            double key = value;
+            if ( ! levelKeys.empty())
+            {
+                auto level = levelKeys.find(value);
+                if (level != levelKeys.end())
+                    key = level->second;
+            }
+            keys[i] = sign * key;
+        }
+    }
+
+    return keys;
+}
+
+static bool textMatches(string value, const string &text, bool whole)
+{
+    // shortcut: only ascii letters ignore case, use icu if non-latin data needs it
+    for (char &c : value)
+        c = tolower((unsigned char)c);
+    return whole ? value == text : value.find(text) != string::npos;
+}
+
+void ColumnW::searchRows(const string &text, bool whole, vector<char> &matches)
+{
+    // marks the rows whose displayed value matches text (in lower case);
+    // missing values never match
+
+    int n = std::min(rowCount(), (int)matches.size());
+
+    if (dataType() == DataType::DECIMAL)
+    {
+        int places = dps();
+        char buffer[64];
+
+        // an exact number matches at the shown places, so '2.5' finds 2.500
+        string target = text;
+        if (whole)
+        {
+            char *end;
+            double number = strtod(text.c_str(), &end);
+            if ( ! text.empty() && *end == '\0' && std::isfinite(number))
+            {
+                snprintf(buffer, sizeof(buffer), "%.*f", places, number);
+                if (strtod(buffer, nullptr) == number)  // '2.5215' isn't rounded to 2.522
+                    target = buffer;
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            double value = raw<double>(i);
+            if (std::isnan(value))
+                continue;
+            snprintf(buffer, sizeof(buffer), "%.*f", places, value);
+            if (textMatches(buffer, target, whole))
+                matches[i] = 1;
+        }
+    }
+    else if (dataType() == DataType::TEXT && measureType() == MeasureType::ID)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            const char *value = raws(i);
+            if (value[0] != '\0' && textMatches(value, text, whole))
+                matches[i] = 1;
+        }
+    }
+    else
+    {
+        // each level's label is checked once
+        ColumnStruct *s = struc();
+        Level *levels = _mm->resolve(s->levels);
+        map<int, bool> levelMatches;
+        for (int i = 0; i < s->levelsUsed; i++)
+            levelMatches[levels[i].value] = textMatches(_mm->resolve(levels[i].label), text, whole);
+
+        for (int i = 0; i < n; i++)
+        {
+            int value = raw<int>(i);
+            if (value == INT_MIN)
+                continue;
+            auto level = levelMatches.find(value);
+            if (level != levelMatches.end() ? level->second : textMatches(to_string(value), text, whole))
+                matches[i] = 1;
+        }
+    }
+}
+
 void ColumnW::_discardScratchColumn()
 {
     DataSetW *ds = (DataSetW*)_parent;
     ds->discardScratchColumn(id());
+}
+
+void ColumnW::pickRows(const vector<string> &labels, bool missing, vector<char> &matches)
+{
+    // marks the rows whose level is one of labels, and those with no value
+    // when missing is set
+
+    set<string> picked(labels.begin(), labels.end());
+    ColumnStruct *s = struc();
+    Level *levels = _mm->resolve(s->levels);
+    set<int> values;
+    for (int i = 0; i < s->levelsUsed; i++)
+        if (picked.count(_mm->resolve(levels[i].label)))
+            values.insert(levels[i].value);
+
+    int n = std::min(rowCount(), (int)matches.size());
+    for (int i = 0; i < n; i++)
+    {
+        int value = raw<int>(i);
+        if (value == INT_MIN ? missing : values.count(value) > 0)
+            matches[i] = 1;
+    }
+}
+
+vector<int> ColumnW::countLevels(const vector<char> &include)
+{
+    // each level's number of included rows, in level order, then the
+    // included rows with no value
+
+    ColumnStruct *s = struc();
+    Level *levels = _mm->resolve(s->levels);
+    map<int, int> index;
+    for (int i = 0; i < s->levelsUsed; i++)
+        index[levels[i].value] = i;
+
+    vector<int> counts(s->levelsUsed + 1, 0);
+    int n = std::min(rowCount(), (int)include.size());
+    for (int i = 0; i < n; i++)
+    {
+        if ( ! include[i])
+            continue;
+        int value = raw<int>(i);
+        if (value == INT_MIN)
+            counts[s->levelsUsed]++;
+        else
+        {
+            auto found = index.find(value);
+            if (found != index.end())
+                counts[found->second]++;
+        }
+    }
+    return counts;
 }
