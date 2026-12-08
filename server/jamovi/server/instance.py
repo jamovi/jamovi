@@ -1547,7 +1547,14 @@ class Instance:
                 self._module_tasks.add(task)
                 task.add_done_callback(self._module_tasks.discard)
                 self._module_install_tasks[request.path] = install
-                task.add_done_callback(lambda f, path=request.path: self._module_install_tasks.pop(path, None))
+
+                # forgets this install once it's done, unless another has
+                # taken its place (it was cancelled, and the module installed
+                # again before it finished cancelling)
+                def forget(f, path=request.path):
+                    if self._module_install_tasks.get(path, {}).get('task') is f:
+                        del self._module_install_tasks[path]
+                task.add_done_callback(forget)
 
             elif request.command == jcoms.ModuleRR.ModuleCommand.Value('CANCEL_INSTALL'):
                 install = self._module_install_tasks.get(request.path)
