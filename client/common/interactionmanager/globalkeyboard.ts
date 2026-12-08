@@ -14,7 +14,13 @@ type GlobalKeyboardCommandDeps = {
     keyTips: KeyTipController;
     windowBridge: WindowBridge;
     processKeyInActiveModal(keyObj: KeyPressType, typing?: boolean): boolean;
+    // whether this is a Mac, where Option (Alt) types characters. found
+    // from the browser when not given
+    isMac?: boolean;
 };
+
+const runningOnMac = (): boolean =>
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform ?? '');
 
 // the combinations a text box uses for editing, which stay with it
 const TEXT_EDITING_KEYS = new Set([
@@ -43,6 +49,7 @@ export class GlobalKeyboardCommandController {
     private readonly keyTips: KeyTipController;
     private readonly windowBridge: WindowBridge;
     private readonly processKeyInActiveModal: (keyObj: KeyPressType, typing?: boolean) => boolean;
+    private readonly isMac: boolean;
     private browserAltPressStarted = false;
     // keydowns a shortcut has already handled on the way down
     private handledEarly = new WeakSet<KeyboardEvent>();
@@ -61,6 +68,7 @@ export class GlobalKeyboardCommandController {
         this.keyTips = deps.keyTips;
         this.windowBridge = deps.windowBridge;
         this.processKeyInActiveModal = deps.processKeyInActiveModal;
+        this.isMac = deps.isMac ?? runningOnMac();
     }
 
     installGlobalListeners(desktopMode: boolean): void {
@@ -81,7 +89,8 @@ export class GlobalKeyboardCommandController {
      * Whether a key combination works as a shortcut while a text box has
      * focus: one with Ctrl or Alt, or a function key, except those the text
      * box uses for editing. Plain keys (Escape, Enter, the arrows, letters)
-     * are the text box's.
+     * are the text box's. On a Mac, so is Alt (Option) without Ctrl or Cmd,
+     * which types characters (Option+E starts an é, Option+S is ß).
      */
     worksWhileTyping(keyObj: KeyPressType): boolean {
         const key = keyObj.key;
@@ -90,6 +99,8 @@ export class GlobalKeyboardCommandController {
         if (/^f([1-9]|1[0-2])$/.test(key))
             return true;
         if (!keyObj.ctrlKey && !keyObj.altKey)
+            return false;
+        if (this.isMac && keyObj.altKey && !keyObj.ctrlKey)
             return false;
         return !TEXT_EDITING_KEYS.has(this.shortcuts.keyObjToKeyPath(keyObj));
     }

@@ -797,7 +797,9 @@ arrows, Ctrl+Home/End, Ctrl or Alt with Backspace/Delete). These are caught
 on the way down (a capture listener on window), so the focused control
 neither types them nor can stop them with stopPropagation(). Plain keys,
 such as Escape, Enter and the arrows, stay with the text box, and reach the
-shortcuts only as before, from outside one.
+shortcuts only as before, from outside one. On a Mac, so does Alt (Option)
+without Ctrl or Cmd: Option types characters (Option+E starts an é, Option+S
+is ß), so Alt+S reaches its shortcut only from outside a text box there.
 
 To keep a shortcut from working while typing, pass whileTyping as false:
 
