@@ -28,15 +28,39 @@ type MathItem = {
     display: boolean;
 };
 
+// code (fenced blocks, and inline code spans) is set aside while the maths is
+// found, as R code uses $ throughout (results$main$asDF), behind markers of
+// its own, and put back as it was before the markdown is parsed
+const CODE_START = '';
+const CODE_END = '';
+const CODE_MARKER = /(\d+)/g;
+// a fence of three or more ` or ~, to the same fence closing it (or the end)
+const FENCED_CODE = /^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gm;
+// a run of backticks, to the next run of the same length
+const INLINE_CODE = /(?<!`)(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g;
+// $$display$$, and $inline$ as pandoc has it: no space just inside either $,
+// and no digit straight after the closing one, so prices ($5 and $10) aren't
+// maths. a $ escaped with \ isn't either
+const DISPLAY_MATH = /(?<!\\)\$\$([\s\S]+?)\$\$/g;
+const INLINE_MATH = /(?<![\\$])\$(?![\s$])([^$\n]*?[^\s$\\])\$(?!\d)/g;
+
 function extractMaths(source: string): { source: string, maths: MathItem[] } {
+    const code: string[] = [];
+    const setAside = (text: string) => {
+        code.push(text);
+        return `${ CODE_START }${ code.length - 1 }${ CODE_END }`;
+    };
     const maths: MathItem[] = [];
     const marker = (tex: string, display: boolean) => {
         maths.push({ tex: tex.trim(), display });
         return `${ MATH_START }${ maths.length - 1 }${ MATH_END }`;
     };
     source = source
-        .replace(/\$\$([\s\S]+?)\$\$/g, (_, tex: string) => marker(tex, true))
-        .replace(/\$([^$\n]+?)\$/g, (_, tex: string) => marker(tex, false));
+        .replace(FENCED_CODE, setAside)
+        .replace(INLINE_CODE, setAside)
+        .replace(DISPLAY_MATH, (_, tex: string) => marker(tex, true))
+        .replace(INLINE_MATH, (_, tex: string) => marker(tex, false))
+        .replace(CODE_MARKER, (_, i: string) => code[Number(i)]);
     return { source, maths };
 }
 

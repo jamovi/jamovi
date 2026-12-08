@@ -50,6 +50,45 @@ describe('help document rendering', () => {
         expect(doc.textContent).not.toContain('');
     });
 
+    it('leaves the $ in code alone', () => {
+        const doc = renderDoc([
+            'The table is `results$main$asDF`, or in a block:',
+            '',
+            '```r',
+            'res <- jmv::ttestIS(data, vars = len, group = supp)',
+            'res$ttest$asDF$stat',
+            '```',
+            '',
+            '~~~',
+            'x$a$b',
+            '~~~',
+            '',
+            'And ``a$b`c$d`` with backticks inside.',
+        ].join('\n'));
+
+        expect(doc.querySelector('.katex')).toBeNull();
+        const code = Array.from(doc.querySelectorAll('code')).map((el) => el.textContent);
+        expect(code[0]).toBe('results$main$asDF');
+        expect(code[1]).toContain('res$ttest$asDF$stat');
+        expect(code[2]).toContain('x$a$b');
+        expect(code[3]).toBe('a$b`c$d');
+    });
+
+    it('leaves prices, and $ escaped or with spaces inside, as text', () => {
+        const doc = renderDoc('It costs $5 and $10. Not maths: \\$x\\$, $ x$, $x $.');
+
+        expect(doc.querySelector('.katex')).toBeNull();
+        expect(doc.textContent).toContain('$5 and $10');
+    });
+
+    it('typesets maths beside code, and maths of one character', () => {
+        const doc = renderDoc('Where $x$ is `data$x`, and $$\\bar{x}$$ its mean, $\\alpha = .05$.');
+
+        expect(doc.querySelectorAll('.aux-help-math:not(.aux-help-math-display) .katex')).toHaveLength(2);
+        expect(doc.querySelectorAll('.aux-help-math-display')).toHaveLength(1);
+        expect(doc.querySelector('code')?.textContent).toBe('data$x');
+    });
+
     it('strips markup the documents shouldn\'t carry', () => {
         const doc = renderDoc('Text <img src=x onerror="alert(1)"> <script>alert(2)</script> [link](javascript:alert(3))');
 
