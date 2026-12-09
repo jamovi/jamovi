@@ -9,6 +9,7 @@ import AnalyseTab from './ribbon/analysetab';
 import { EventDistributor, EventMap } from '../common/eventmap';
 import PlotsTab from './ribbon/plotstab';
 import RibbonTab from './ribbon/ribbontab';
+import RibbonScroller from './ribbon/ribbonscroller';
 import SelectionLoop from '../common/selectionloop';
 import Notifs, { NotifData } from './ribbon/notifs';
 import interactionManager, { keyTips } from '../common/interactionmanager';
@@ -121,6 +122,7 @@ export class RibbonView extends EventDistributor {
     $header: HTMLElement;
     $ribbonTabs: HTMLElement;
     $body: HTMLElement;
+    scroller: RibbonScroller;
     $fileButton: HTMLElement;
     $fullScreen: HTMLElement;
     tabSelection: SelectionLoop;
@@ -196,6 +198,7 @@ export class RibbonView extends EventDistributor {
         this.$ribbonTabs.classList.add('block-focus-left', 'block-focus-right');
 
         this.$body   = this.querySelector<HTMLElement>('.jmv-ribbon-body');
+        this.scroller = new RibbonScroller(this.$body);
         this.$fileButton = this.querySelector<HTMLElement>('.jmv-ribbon-tab[data-tabname="file"]');
         this.$fullScreen = this.querySelector<HTMLElement>('.jmv-ribbon-fullscreen');
 
