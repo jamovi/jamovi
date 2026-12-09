@@ -98,8 +98,13 @@ export class KeyTipController {
         }
 
         const match = this.findMatches(baseElement, keyTipPath);
-        if (match.actionableElement || match.elements.length > 0)
+        if (match.actionableElement || match.elements.length > 0) {
             options.retries = 0;
+            if (options.keyEvent) {
+                options.keyEvent.preventDefault();
+                options.keyEvent.stopPropagation();
+            }
+        }
 
         if (match.actionableElement && !silent)
             this.invokeAction(match.actionableElement, match.actionableToken);
@@ -154,7 +159,8 @@ export class KeyTipController {
         let actionableToken: KeyTipToken = null;
 
         const elements = [...baseElement.querySelectorAll<HTMLElement>(filter)].filter(el => {
-            if (el.offsetWidth <= 0 || el.offsetHeight <= 0 || el.getAttribute('aria-hidden') || window.getComputedStyle(el).visibility === 'hidden')
+            const ariaHidden = el.getAttribute('aria-hidden');
+            if (el.offsetWidth <= 0 || el.offsetHeight <= 0 || (ariaHidden !== null && ariaHidden !== 'false') || window.getComputedStyle(el).visibility === 'hidden')
                 return false;
 
             const path = el.getAttribute('keytip-path');

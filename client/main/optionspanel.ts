@@ -16,9 +16,10 @@ import { h } from '../common/htmlelementcreator';
 import { EventEmitter } from 'tsee';
 import DataSetViewModel from './dataset';
 import { Analysis } from './analyses';
+import { addonsKey } from '../common/addons';
 import Settings from './settings';
 import Instance, { IFileEntry } from './instance';
-import Store from './store';
+import type { IModuleLibrary } from './modulelibrary';
 
 interface IFrameCommsApi {
     frameDocumentReady: (data: any) => void;
@@ -28,7 +29,7 @@ interface IFrameCommsApi {
     requestAction: (data: any) => any;
     optionsViewReady: (ready: boolean) => void;
     requestData: (data: any) => any;
-    action: (data: { type: 'findModule', data: any }) => void;
+    action: (data: { type: 'findModule', data?: { ns: string } } | { type: 'removeAddon', data: { ns: string, name: string } }) => void;
 }
 
 class AnalysisResources extends EventEmitter {
@@ -48,8 +49,10 @@ class AnalysisResources extends EventEmitter {
     notifyAborted: (reason?: any) => void;
     jamoviVersion: string;
     uploads: Set<AbortController>;
+    // the addons the options were built with, see addonsKey()
+    addonsKey: string;
 
-    constructor(analysis: Analysis, target: HTMLElement, iframeUrl: string, public instance: Instance, public settings: Settings, public store: Store) {
+    constructor(analysis: Analysis, target: HTMLElement, iframeUrl: string, public instance: Instance, public settings: Settings, public library: IModuleLibrary) {
         super();
 
         const instanceId = instance.instanceId();
@@ -79,9 +82,17 @@ class AnalysisResources extends EventEmitter {
         this.frameCommsApi = {
             action: action => {
                 switch (action.type) {
-                    case 'findModule':
-                        const moduleName = this.analysis.ns;
-                        this.store.show(1, `module::${moduleName}`);
+                    case 'findModule': {
+                        // the analysis' module, or an addon's
+                        const moduleName = action.data?.ns ?? this.analysis.ns;
+                        this.library.show('all', `module::${moduleName}`);
+                        break;
+                    }
+                    case 'removeAddon':
+                        // an addon which isn't installed, see
+                        // addMissingAddons() in analysisui/main.ts
+                        this.analysis.removeMissingAddon(action.data);
+                        break;
                 }
             },
 
@@ -215,7 +226,8 @@ class AnalysisResources extends EventEmitter {
                 this.jamoviVersion = version;
             })
         ]).then(() => {
-            return this.frameComms.send("setOptionsDefinition", this.def, this.i18nDef, I18ns.get('app').localeData, this.jamoviVersion, analysis.id, interactionManager.getMode());
+            this.addonsKey = addonsKey(analysis.addons);
+            return this.frameComms.send("setOptionsDefinition", this.def, this.i18nDef, I18ns.get('app').localeData, this.jamoviVersion, analysis.id, interactionManager.getMode(), analysis.addons, analysis.missingAddons);
         });
     }
 
@@ -260,6 +272,13 @@ class AnalysisResources extends EventEmitter {
     updateOptions(values) {
         if ( ! this.analysis.missingModule)
             this.frameComms.send("updateOptions", values);
+    }
+
+    updateMissingAddons() {
+        // (the frame shows them at the top of the options, see
+        // addMissingAddons() in analysisui/main.ts)
+        if ( ! this.analysis.missingModule)
+            this.frameComms.send("setMissingAddons", this.analysis.missingAddons);
     }
 
     notifyDataChanged(dataType, dataInfo) {
@@ -337,7 +356,7 @@ class OptionsPanel {
     _analysesResources: { [key: string]: AnalysisResources } ;
     dataSetModel: DataSetViewModel
 
-    constructor(public el: HTMLElement, public model: Instance, public iframeUrl: string, public store: Store ) {
+    constructor(public el: HTMLElement, public model: Instance, public iframeUrl: string, public library: IModuleLibrary ) {
 
         this._analysesResources = {};
 
@@ -349,6 +368,7 @@ class OptionsPanel {
         model.analyses().on('analysisHeadingChanged', this._analysisNameChanged, this);
 
         model.analyses().on('analysisOptionsChanged', this._optionsChanged, this);
+        model.analyses().on('analysisMissingAddonsChanged', this._missingAddonsChanged, this);
 
         this.render();
     }
@@ -360,6 +380,13 @@ class OptionsPanel {
                 this._currentResources.frame.contentWindow.focus();
             }, 100);
         }
+    }
+
+    _missingAddonsChanged(analysis: Analysis) {
+        let analysesKey = analysis.ns + "-" + analysis.name;
+        let resources = this._analysesResources[analysesKey];
+        if (resources && analysis.id === resources.analysis.id)
+            resources.updateMissingAddons();
     }
 
     _optionsChanged(analysis: Analysis, incoming?: boolean) {
@@ -406,8 +433,23 @@ class OptionsPanel {
         let resources = this._analysesResources[analysesKey];
         let createdNew = false;
 
+        // the options include those of the analysis' addons, which are the
+        // same for analyses of the same type, unless modules have changed
+        if (resources !== undefined
+                && analysis.isReady
+                && resources.addonsKey !== undefined
+                && resources.addonsKey !== addonsKey(analysis.addons)) {
+            if (resources === this._currentResources) {
+                this.removeMsgListeners(resources);
+                this._currentResources = null;
+            }
+            resources.destroy();
+            delete this._analysesResources[analysesKey];
+            resources = undefined;
+        }
+
         if (resources === undefined) {
-            resources = new AnalysisResources(analysis, this.el, this.iframeUrl, this.model, this.model.settings(), this.store);
+            resources = new AnalysisResources(analysis, this.el, this.iframeUrl, this.model, this.model.settings(), this.library);
             resources.setDataModel(this.dataSetModel);
             this._analysesResources[analysesKey] = resources;
             createdNew = true;
@@ -523,6 +565,11 @@ class OptionsPanel {
     removeMsgListeners(resource: AnalysisResources) {
         resource.removeAllListeners("hideOptions");
         resource.removeAllListeners("frameReady");
+    }
+
+    /** the window of the options showing, if any */
+    frameWindow(): Window | null {
+        return this._currentResources?.frame.contentWindow ?? null;
     }
 
     hideOptions(clearSelected?: boolean) {

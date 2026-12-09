@@ -265,6 +265,7 @@ JavaScript options:
       allowKeyPaths: true,
       needsDeactivate: true,
       inertWhenInactive: true,
+      closeOnPointerOutside: true,
       exitKeys: ['Escape'],
       exitSelector: button,
       closeFocusMode: 'keyboard',
@@ -300,6 +301,7 @@ Supported attributes:
   fl-allowKeyPaths     -> allowKeyPaths
   fl-needsDeactivate   -> needsDeactivate
   fl-inertWhenInactive -> inertWhenInactive
+  fl-closeOnPointerOutside -> closeOnPointerOutside
   fl-exitSelector      -> exitSelector
   fl-closeFocusMode    -> closeFocusMode
   fl-exitKeys          -> exitKeys
@@ -423,6 +425,52 @@ Focus-transfer deactivation:
 
 Only programmatic deactivation can pass focus through exitSelector. Mouse and
 focus-transfer deactivations do not pass focus to the exit selector.
+
+After a mouse deactivation focus goes where the click puts it. If the click
+landed on something that can't take focus, leaving focus inside the closed
+loop or nowhere, it goes back to the loop this one is nested in (see below) if
+that's still open, or else to the default focus control. This is checked once
+the click's own focus change is done.
+
+Nesting
+-------
+
+A loop is nested in the loop its exit target is in: the loop it was opened
+from, wherever it is on the page. A panel opened from a toolbar button (its
+exitSelector) is nested in the toolbar's loop; a context menu opened with focus
+in the panel (focus returns there when it closes) is nested in the panel's.
+The outermost loop and every loop nested in it, open, are a group.
+
+closeOnPointerOutside makes a loop open for as long as its group has focus and
+clicks: for a region that stays shown while it's in use, and closes when it's
+left (an overlay panel). The loop
+
+- stays open underneath while focus moves elsewhere in its group (to the
+  toolbar it was opened from, or a menu opened from it), as a modal does under
+  another modal;
+- closes, as the mouse, on a pointerdown outside its group, even while open
+  underneath. The pointerdown is seen on capture, so a control that stops it
+  still closes the loop. A pointerdown inside the group is left to its
+  controls: a click on the toolbar button that opened the panel toggles it;
+- closes, as a focus transfer, when focus lands outside its group.
+
+  const toolbar = interactionManager.registerLoop(toolbarElement, {
+      closeOnPointerOutside: true,
+  });
+  const loop = interactionManager.registerLoop(panel, {
+      exitKeys: ['Escape'],
+      exitSelector: button,  // in the toolbar: the panel is nested in it
+      closeOnPointerOutside: true,
+  });
+
+  // the panel is shown while its loop is open
+  loop.on('deactivate', () => closePanel());
+
+Hiding the region doesn't close its loop by itself: if focus has already moved
+elsewhere in the group (the toolbar), deactivate it when it's hidden.
+
+When a loop's focused control is removed while the loop is open (it
+re-rendered), focus goes back into the loop.
 
 deactivate can cancel programmatic and focus-transfer deactivation:
 
@@ -622,7 +670,8 @@ loop:
 
 Some controls reserve specific keys for their own behavior. When the focused
 control reserves a key, FocusLoop does not use that key for loop navigation or
-shortcuts.
+shortcuts. A focusable [role="separator"] reserves ArrowLeft, ArrowRight, Home
+and End, so it can be resized from the keyboard.
 
 exitKeys lets keyboard navigation deactivate a loop with source
 "programmatic".
@@ -641,6 +690,60 @@ arrow aliases:
 
 Inline aliases follow text direction. In RTL, physical left/right arrows are
 mapped to the opposite inline direction.
+
+Exit keys are checked as the key travels down to the focused control (a
+capture listener on the loop), in every focus mode, so:
+
+  - a control inside the loop cannot stop an exit key with stopPropagation()
+  - a loop reached with the mouse (default mode) can be left from the
+    keyboard too
+
+The key then carries on to the control and the page as usual. Exit keys are
+left alone when:
+
+  - the focused control reserves the key (Left and Right in a text box, so
+    InlineArrowLeft moves the cursor there rather than leaving a menu)
+  - the key is Escape and the focused control is a text box (an input of
+    text or search, a textarea, contenteditable) or has its popup open
+    (aria-expanded="true"), so Escape goes to the control first. If the
+    control takes it (calls preventDefault(), as a search box clearing its
+    text or a dropdown closing does), the loop stays; if not (an empty box, a
+    menu item with its submenu open), the loop is left as the key comes back
+    up. A control that stops Escape from bubbling keeps its loop from seeing
+    it at all
+
+With KeyTips showing, the loop is still asked first. It can decline by
+cancelling its deactivate (the backstage does while the KeyTip path is inside
+it), and Escape then steps back along the KeyTip path instead.
+
+Exit keys apply to the innermost loop around the focus, so Escape in a
+submenu leaves the submenu, not the whole menu.
+
+closeFocusMode: 'default' puts focus back on the default focus control
+(interactionManager.setDefaultFocusControl()) when the loop closes without
+passing focus to an exit selector, even if the mode was already default.
+
+
+Loop parts
+----------
+
+A loop is one root element, but some regions belong together without
+sharing a parent, such as a toolbar and a row of fields elsewhere in the
+page. The parts option adds elements outside the root to the loop:
+
+  interactionManager.registerLoop(toolbar, {
+      parts: [ fieldRow ],
+      exitKeys: ['Escape'],
+      closeFocusMode: 'default',
+  });
+
+Each part is treated as inside the loop: focus in a part activates the loop,
+moving between the root and its parts keeps it active, and the loop
+deactivates only when focus leaves all of them. Tab goes through the root's
+controls, then each part's in the order given, then round again; the arrow
+keys move between them by geometry; exit keys work in any of them.
+registry.findLoop() returns the loop for a part as well as for the root.
+parts is a JavaScript option only; it has no fl- attribute.
 
 
 KeyTips
@@ -684,6 +787,34 @@ controller by passing the loop's modal id:
 
   const loop = interactionManager.registerLoop(dialog, { modal: true });
   shortcuts.register('Escape', () => closeDialog(), 'Close dialog', true, loop.modalId);
+
+Shortcuts while a text box has focus:
+
+A combination with Ctrl (or Cmd) or Alt, and a function key, works as a
+shortcut even while a text box has focus, except the combinations a text box
+uses for editing (Ctrl+A/C/V/X/Z/Y, Ctrl+Shift+Z/V, Ctrl or Alt with the
+arrows, Ctrl+Home/End, Ctrl or Alt with Backspace/Delete). These are caught
+on the way down (a capture listener on window), so the focused control
+neither types them nor can stop them with stopPropagation(). Plain keys,
+such as Escape, Enter and the arrows, stay with the text box, and reach the
+shortcuts only as before, from outside one. On a Mac, so does Alt (Option)
+without Ctrl or Cmd: Option types characters (Option+E starts an é, Option+S
+is ß), so Alt+S reaches its shortcut only from outside a text box there.
+
+To keep a shortcut from working while typing, pass whileTyping as false:
+
+  shortcuts.register('Ctrl+KeyK', () => open(), 'Open', true, -1, false);
+
+A key pressed in a frame (the options, the results) whose shortcut belongs to
+the main window is passed on to it. The handler is told which frame, as
+fromWindow (null for a key pressed in the main window itself). Focus can't be
+used to tell: while a frame has it, some browsers report the main window's
+focus as the body.
+
+  shortcuts.register('Escape', ({ fromWindow }) => {
+      if (fromWindow === optionsFrame.contentWindow)
+          hideOptions();
+  }, 'Hide analysis options');
 
 
 Active Loop Reactivation

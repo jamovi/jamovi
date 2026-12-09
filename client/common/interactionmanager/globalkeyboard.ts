@@ -13,8 +13,33 @@ type GlobalKeyboardCommandDeps = {
     modes: FocusModeController;
     keyTips: KeyTipController;
     windowBridge: WindowBridge;
-    processKeyInActiveModal(keyObj: KeyPressType): boolean;
+    processKeyInActiveModal(keyObj: KeyPressType, typing?: boolean): boolean;
+    // whether this is a Mac, where Option (Alt) types characters. found
+    // from the browser when not given
+    isMac?: boolean;
 };
+
+const runningOnMac = (): boolean =>
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform ?? '');
+
+// the combinations a text box uses for editing, which stay with it
+const TEXT_EDITING_KEYS = new Set([
+    'Ctrl+keya', 'Ctrl+keyc', 'Ctrl+keyv', 'Ctrl+keyx', 'Ctrl+keyz', 'Ctrl+keyy', 'Ctrl+Shift+keyz',
+    'Ctrl+Shift+keyv',
+    'Ctrl+arrowleft', 'Ctrl+arrowright', 'Ctrl+arrowup', 'Ctrl+arrowdown',
+    'Ctrl+Shift+arrowleft', 'Ctrl+Shift+arrowright', 'Ctrl+Shift+arrowup', 'Ctrl+Shift+arrowdown',
+    'Ctrl+home', 'Ctrl+end', 'Ctrl+Shift+home', 'Ctrl+Shift+end',
+    'Ctrl+backspace', 'Ctrl+delete',
+    // on a Mac, Option (Alt) with these moves or deletes by word
+    'Alt+arrowleft', 'Alt+arrowright', 'Alt+arrowup', 'Alt+arrowdown',
+    'Alt+Shift+arrowleft', 'Alt+Shift+arrowright', 'Alt+Shift+arrowup', 'Alt+Shift+arrowdown',
+    'Alt+backspace', 'Alt+delete',
+]);
+
+const MODIFIER_CODES = new Set([
+    'shiftleft', 'shiftright', 'controlleft', 'controlright',
+    'altleft', 'altright', 'metaleft', 'metaright',
+]);
 
 export class GlobalKeyboardCommandController {
     private readonly classifier: FocusElementClassifier;
@@ -23,8 +48,11 @@ export class GlobalKeyboardCommandController {
     private readonly modes: FocusModeController;
     private readonly keyTips: KeyTipController;
     private readonly windowBridge: WindowBridge;
-    private readonly processKeyInActiveModal: (keyObj: KeyPressType) => boolean;
+    private readonly processKeyInActiveModal: (keyObj: KeyPressType, typing?: boolean) => boolean;
+    private readonly isMac: boolean;
     private browserAltPressStarted = false;
+    // keydowns a shortcut has already handled on the way down
+    private handledEarly = new WeakSet<KeyboardEvent>();
     private desktopAltKeyTipState = {
         ctrlDown: false,
         altDown: false,
@@ -40,9 +68,13 @@ export class GlobalKeyboardCommandController {
         this.keyTips = deps.keyTips;
         this.windowBridge = deps.windowBridge;
         this.processKeyInActiveModal = deps.processKeyInActiveModal;
+        this.isMac = deps.isMac ?? runningOnMac();
     }
 
     installGlobalListeners(desktopMode: boolean): void {
+        // on the way down, so a focused control can neither type the key
+        // nor stop it from reaching here
+        window.addEventListener('keydown', event => this.handleEarlyShortcutKeyDown(event), true);
         if (desktopMode) {
             window.addEventListener('keydown', event => this.handleDesktopKeyDown(event));
             window.addEventListener('keyup', event => this.handleDesktopKeyUp(event));
@@ -53,22 +85,58 @@ export class GlobalKeyboardCommandController {
         }
     }
 
-    private handleSharedShortcutKeyDown(event: KeyboardEvent): boolean {
+    /**
+     * Whether a key combination works as a shortcut while a text box has
+     * focus: one with Ctrl or Alt, or a function key, except those the text
+     * box uses for editing. Plain keys (Escape, Enter, the arrows, letters)
+     * are the text box's. On a Mac, so is Alt (Option) without Ctrl or Cmd,
+     * which types characters (Option+E starts an é, Option+S is ß).
+     */
+    worksWhileTyping(keyObj: KeyPressType): boolean {
+        const key = keyObj.key;
+        if (!key || MODIFIER_CODES.has(key))
+            return false;
+        if (/^f([1-9]|1[0-2])$/.test(key))
+            return true;
+        if (!keyObj.ctrlKey && !keyObj.altKey)
+            return false;
+        if (this.isMac && keyObj.altKey && !keyObj.ctrlKey)
+            return false;
+        return !TEXT_EDITING_KEYS.has(this.shortcuts.keyObjToKeyPath(keyObj));
+    }
+
+    private handleEarlyShortcutKeyDown(event: KeyboardEvent): void {
         const keyObj = this.shortcuts.eventToKeyObj(event);
-        if (!this.classifier.activeElementIsEditableTextbox(this.modes.getDefaultFocusControl())) {
-            if (this.processKeyInActiveModal(keyObj) === false) {
-                if (!this.windowBridge.isMainWindow && this.shortcuts.hasBaseKeyPath(keyObj)) {
-                    event.preventDefault();
-                    this.windowBridge.broadcast('processKeyObj', [keyObj], false);
-                    return true;
-                }
-            }
-            else {
+        if (!this.worksWhileTyping(keyObj))
+            return;
+        const typing = this.classifier.activeElementIsEditableTextbox(this.modes.getDefaultFocusControl());
+        if (this.runShortcut(event, keyObj, typing)) {
+            // handled, so the browser's own use of the key is cancelled, and
+            // the usual handling below leaves it be
+            this.handledEarly.add(event);
+            this.browserAltPressStarted = false;
+        }
+    }
+
+    private runShortcut(event: KeyboardEvent, keyObj: KeyPressType, typing: boolean): boolean {
+        if (this.processKeyInActiveModal(keyObj, typing) === false) {
+            if (!this.windowBridge.isMainWindow && this.shortcuts.hasBaseKeyPath(keyObj)) {
                 event.preventDefault();
+                this.windowBridge.broadcast('processKeyObj', [keyObj], false);
                 return true;
             }
+            return false;
         }
-        return false;
+        event.preventDefault();
+        return true;
+    }
+
+    private handleSharedShortcutKeyDown(event: KeyboardEvent): boolean {
+        if (this.handledEarly.has(event))
+            return true;
+        if (this.classifier.activeElementIsEditableTextbox(this.modes.getDefaultFocusControl()))
+            return false;
+        return this.runShortcut(event, this.shortcuts.eventToKeyObj(event), false);
     }
 
     private handleDesktopKeyDown(event: KeyboardEvent): void {

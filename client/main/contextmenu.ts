@@ -39,6 +39,11 @@ export class ContextMenu extends EventEmitter { // this is constructed at the bo
 
         this._showing = true;
 
+        // focus returns to where the menu was opened from, which also nests
+        // the menu in that control's focus loop while it's open
+        const active = document.activeElement;
+        const opener = active instanceof HTMLElement && active !== document.body && ! this.el.contains(active) ? active : undefined;
+
         this.el.innerHTML = '';
         this.separator = h('div', { class: 'jmv-click-menu-separator' });
         this.el.append(this.separator);
@@ -79,13 +84,13 @@ export class ContextMenu extends EventEmitter { // this is constructed at the bo
                 y -= top + 10;
             }
 
-            this.menu.show(x, y, { withMouse: true });
+            this.menu.show(x, y, { withMouse: true, exitSelector: opener });
             this._showing = false;
 
             if (openButton !== null)
                 openButton.getEntryButton(openPath, true, true);
             else
-                this.menu.loop.activate({ withMouse: true });
+                this.menu.loop.activate({ withMouse: true, exitSelector: opener });
         }, 0);
     }
 
