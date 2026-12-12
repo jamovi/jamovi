@@ -188,3 +188,76 @@ test_that('Table names start again after the rows are deleted', {
     # THEN only the new row has a name
     expect_equal(table$names, toJSON(3))
 })
+
+# a table with a footnote on its only cell, where the table's footnotes have
+# already been read
+tableWithFootnote <- function() {
+    table <- Table$new()
+    table$addColumn(name='a', type='number')
+    table$addRow(rowKey=1, values=list(a=NaN))
+    table$addFootnote(rowKey=1, col='a', 'a footnote')
+    expect_equal(table$footnotes, 'a footnote')
+    table
+}
+
+test_that('Table footnotes are dropped when their cell is set', {
+
+    # GIVEN a table with a footnote
+    table <- tableWithFootnote()
+
+    # WHEN the cell is given a new value
+    table$setRow(rowKey=1, values=list(a=1.5))
+
+    # THEN the footnote is gone
+    expect_length(table$footnotes, 0)
+
+    # AND a new footnote takes its place
+    table$addFootnote(rowKey=1, col='a', 'another footnote')
+    expect_equal(table$footnotes, 'another footnote')
+    expect_equal(table$getCell(rowKey=1, col='a')$sups, 0)
+})
+
+test_that('Table footnotes are dropped when the rows are deleted', {
+
+    # GIVEN a table with a footnote
+    table <- tableWithFootnote()
+
+    # WHEN the rows are deleted
+    table$deleteRows()
+
+    # THEN the footnote is gone
+    expect_length(table$footnotes, 0)
+
+    # AND it doesn't come back with a new row
+    table$addRow(rowKey=1, values=list(a=2.5))
+    expect_length(table$footnotes, 0)
+})
+
+test_that('Table footnotes follow the visibility of their column', {
+
+    # GIVEN a table with a footnote
+    table <- tableWithFootnote()
+
+    # WHEN the column is hidden
+    table$getColumn('a')$setVisible(FALSE)
+
+    # THEN the footnote is not included
+    expect_length(table$footnotes, 0)
+
+    # AND when it's shown again, the footnote is back
+    table$getColumn('a')$setVisible(TRUE)
+    expect_equal(table$footnotes, 'a footnote')
+})
+
+test_that('A table printed again has only its current footnotes', {
+
+    # GIVEN a table with a footnote, which has been printed
+    table <- tableWithFootnote()
+    expect_match(table$asString(), 'footnote', fixed=TRUE)
+
+    # WHEN the cell is given a new value
+    table$setCell(rowKey=1, col='a', 1.5)
+
+    # THEN the footnote isn't printed
+    expect_no_match(table$asString(), 'footnote', fixed=TRUE)
+})
