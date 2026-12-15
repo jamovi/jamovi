@@ -74,6 +74,39 @@ describe('help document rendering', () => {
         expect(code[3]).toBe('a$b`c$d');
     });
 
+    it('leaves the $ in indented code alone, and in fences nested in lists', () => {
+        const doc = renderDoc([
+            'The table, where $x$ is maths:',
+            '',
+            '    results$main$asDF',
+            '    a$$b$$c',
+            '',
+            '1. An item',
+            '',
+            '    ~~~',
+            '    res$a$b',
+            '    ~~~',
+        ].join('\n'));
+
+        expect(doc.querySelectorAll('.katex')).toHaveLength(1);
+        const code = Array.from(doc.querySelectorAll('code')).map((el) => el.textContent?.trim());
+        expect(code).toEqual([ 'results$main$asDF\na$$b$$c', 'res$a$b' ]);
+    });
+
+    it('ends fenced code at a longer fence', () => {
+        const doc = renderDoc('```\na$b$c\n````\n\nThen $x$.');
+
+        expect(doc.querySelector('code')?.textContent?.trim()).toBe('a$b$c');
+        expect(doc.querySelectorAll('.katex')).toHaveLength(1);
+    });
+
+    it('keeps code between two $s', () => {
+        const doc = renderDoc('In $HOME/`foo`/$BAR, or $$5 `bar` and $$6.');
+
+        expect(doc.querySelector('.katex, .katex-error')).toBeNull();
+        expect(doc.textContent).toBe('In $HOME/foo/$BAR, or $$5 bar and $$6.');
+    });
+
     it('leaves prices, and $ escaped or with spaces inside, as text', () => {
         const doc = renderDoc('It costs $5 and $10. Not maths: \\$x\\$, $ x$, $x $.');
 
