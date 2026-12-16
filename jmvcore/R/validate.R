@@ -34,6 +34,8 @@ validateSafeFormula <- function(fmla, additional_allowed_functions = NULL) {
     # Statistical functions
     "mean", "sd", "var", "median", "min", "max", "sum", "length",
     "rank",
+    # Distribution functions
+    "dnorm", "pnorm", "qnorm", "dlogis", "plogis", "qlogis",
     # Transformation functions
     "scale", "poly", "ns", "bs", "I", "cbind", "rbind", "c", "rep",
     # Type coercions (common inline in formulas)

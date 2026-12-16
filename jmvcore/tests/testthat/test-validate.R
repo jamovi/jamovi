@@ -50,6 +50,11 @@ testthat::test_that('validateSafeFormula accepts safe formulas', {
     testthat::expect_silent(validateSafeFormula("y ~ mean(x) + sd(z) + var(w) + median(v)"))
     testthat::expect_silent(validateSafeFormula("y ~ min(x) + max(z) + sum(w) + length(v)"))
 
+    # Distribution functions
+    testthat::expect_silent(validateSafeFormula("plogis(y) ~ x"))
+    testthat::expect_silent(validateSafeFormula("y ~ qlogis(x) + dlogis(z)"))
+    testthat::expect_silent(validateSafeFormula("y ~ pnorm(x) + qnorm(z) + dnorm(w)"))
+
     # Type coercions
     testthat::expect_silent(validateSafeFormula("y ~ as.numeric(x) + as.integer(z)"))
     testthat::expect_silent(validateSafeFormula("y ~ as.factor(x) + as.character(z)"))
