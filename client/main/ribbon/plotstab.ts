@@ -134,6 +134,9 @@ class PlotsTab extends RibbonTab {
                 let menu = groupName in menus ? menus[groupName] : { _title: _translate(groupName) };
                 if (analysis.ns === 'jmv' || menu.ns !== 'jmv')
                     menu.ns = analysis.ns;
+                // 'Other plots' is shared between modules, so keeps the generic icon
+                if (menu._icon === undefined && groupName !== 'Other plots' && module.menuIcons.includes(groupName))
+                    menu._icon = new URL(`../modules/${ module.name }/menu-icons/${ encodeURIComponent(groupName) }`, document.baseURI).href;
 
                 menu._new = isNew;
                 let submenu = { name };
@@ -164,7 +167,7 @@ class PlotsTab extends RibbonTab {
                 let buttons = [];
                 for (let subgroup in menu) {
                     
-                    if (subgroup === '_new' || subgroup === '_title' || subgroup === 'ns')
+                    if (subgroup === '_new' || subgroup === '_title' || subgroup === '_icon' || subgroup === 'ns')
                         continue;
                     
                     for (let item of menu[subgroup].items) {
@@ -186,7 +189,7 @@ class PlotsTab extends RibbonTab {
                 let flattened = [ ];
                 let containsNew = menu._new;
                 for (let subgroup in menu) {
-                    if (subgroup === '_new' || subgroup === '_title' || subgroup === 'ns')
+                    if (subgroup === '_new' || subgroup === '_title' || subgroup === '_icon' || subgroup === 'ns')
                         continue;
                     flattened.push({
                         name: subgroup,
@@ -204,7 +207,7 @@ class PlotsTab extends RibbonTab {
                 let buttonId2 = interactionManager.nextAriaId('button');
                 let buttonElement = document.createElement('button');
                 buttonElement.setAttribute('id', buttonId2);
-                let button = new RibbonMenu(menu._title, groupName, keyTipKey, flattened, false, containsNew);
+                let button = new RibbonMenu(menu._title, groupName, keyTipKey, flattened, false, containsNew, menu._icon);
                 if (menu.ns === 'scatr')
                     this.buttons.splice(this._moreIndex, 0, button);
                 else
