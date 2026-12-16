@@ -12,6 +12,15 @@ testthat::test_that('asFormula supports additional allowed functions per call', 
     testthat::expect_silent(jmvcore:::asFormula("y ~ identity(x)", additional_allowed_functions = "identity"))
 })
 
+testthat::test_that('asFormula validates strings before evaluating them', {
+
+    for (template in c("(file.create('%s'))", "{file.create('%s')}")) {
+        path <- tempfile()
+        testthat::expect_error(jmvcore::asFormula(sprintf(template, path)), "Security violation")
+        testthat::expect_false(file.exists(path))
+    }
+})
+
 testthat::test_that('validateSafeFormula accepts safe formulas', {
 
     # Basic formula syntax

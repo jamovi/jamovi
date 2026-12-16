@@ -538,22 +538,58 @@ void EngineR::initR()
     // preload jmvcore for formula validation
     _rInside->parseEvalQNT("suppressPackageStartupMessages(requireNamespace('jmvcore'))");
 
-    // override as.formula to automatically validate formulas for security
+    // validate formulas for security
+    //
+    // these methods are where strings and calls become formulas. replacing them
+    // covers as.formula() and reformulate() too, including the copies that
+    // packages have already imported, because they dispatch to them. validation
+    // happens before conversion, because the originals can evaluate their input
+    //
+    // existing formula objects aren't validated, because packages use functions
+    // of their own choosing in the formulas they contain
     _rInside->parseEvalQNT(""
-        "stats <- base::.getNamespace('stats')\n"
-        "original_as.formula <- stats::as.formula\n"
-        "base::options(`.__jmv.original_as.formula` = original_as.formula)\n"
-        "base::unlockBinding('as.formula', stats)\n"
-        "stats$as.formula <- local({\n"
-        "    function(object, env = parent.frame())\n"
-        "    {\n"
-        "        fmla <- original_as.formula(object, env)\n"
-        "        if (exists('validateSafeFormula', envir = asNamespace('jmvcore')))\n"
-        "            jmvcore::validateSafeFormula(fmla)\n"
-        "        return(fmla)\n"
+        "local({\n"
+        "    stats <- base::asNamespace('stats')\n"
+        "    original_as.formula <- stats$as.formula\n"
+        "    original_formula.character <- stats$formula.character\n"
+        "    original_formula.default <- stats$formula.default\n"
+        "\n"
+        "    # for jmvcore::asFormula(), which does its own validation\n"
+        "    base::options(`.__jmv.original_as.formula` = function(object, env = parent.frame()) {\n"
+        "        if (inherits(object, 'formula'))\n"
+        "            object\n"
+        "        else if (is.character(object))\n"
+        "            original_formula.character(object, env)\n"
+        "        else if (is.call(object))\n"
+        "            original_formula.default(object, env)\n"
+        "        else\n"
+        "            original_as.formula(object, env)\n"
+        "    })\n"
+        "\n"
+        "    replaceMethod <- function(class, method) {\n"
+        "        name <- paste0('formula.', class)\n"
+        "        base::unlockBinding(name, stats)\n"
+        "        base::assign(name, method, envir = stats)\n"
+        "        base::lockBinding(name, stats)\n"
+        "        base::registerS3method('formula', class, method, envir = stats)\n"
         "    }\n"
+        "\n"
+        "    replaceMethod('character', function(x, env = parent.frame(), ...) {\n"
+        "        for (expr in str2expression(x))\n"
+        "            jmvcore::validateSafeFormula(expr)\n"
+        "        original_formula.character(x, env, ...)\n"
+        "    })\n"
+        "\n"
+        "    replaceMethod('default', function(x = NULL, env = parent.frame(), ...) {\n"
+        "        if (is.character(x)) {\n"
+        "            for (expr in str2expression(x))\n"
+        "                jmvcore::validateSafeFormula(expr)\n"
+        "        } else if (is.call(x)) {\n"
+        "            jmvcore::validateSafeFormula(x)\n"
+        "        }\n"
+        "        original_formula.default(x, env, ...)\n"
+        "    })\n"
         "})\n"
-        "base::lockBinding('as.formula', stats)\n"
     );
 }
 

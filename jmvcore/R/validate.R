@@ -166,11 +166,21 @@ asFormula <- function(object,
                       env = parent.frame(),
                       additional_allowed_functions = NULL) {
 
-  # The engine in jamovi overrides stats::as.formula().
-  # Retrieve the original (pre-override) function stored in options during
-  # engine initialisation, falling back to stats::as.formula outside jamovi.
+  # The engine in jamovi replaces the formula() methods that as.formula() uses
+  # with ones that validate. Retrieve the non-validating equivalent stored in
+  # options during engine initialisation, falling back to stats::as.formula
+  # outside jamovi.
   stats_as_formula <- getOption(".__jmv.original_as.formula",
                                 default = stats::as.formula)
+
+  # Validate strings and calls before conversion, because formula() can
+  # evaluate them
+  exprs <- if (is.character(object)) str2expression(object)
+           else if (is.call(object)) list(object)
+  for (expr in exprs)
+    validateSafeFormula(
+      expr,
+      additional_allowed_functions = additional_allowed_functions)
 
   fmla <- stats_as_formula(object, env)
   validateSafeFormula(
