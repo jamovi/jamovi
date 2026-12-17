@@ -300,6 +300,11 @@ export class Heading extends HTMLElement implements IAnnotation {
     }
 
     processToolbarAction(action: AnnotationAction) {
+        if (action.type === 'authentication') {
+            this.cancelBlur();
+            return;
+        }
+
         this.refocus();
         this.cancelBlur();
 

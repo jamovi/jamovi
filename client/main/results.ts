@@ -63,13 +63,20 @@ export class ResultsView extends HTMLElement {
             const content = host.pasteFromClipboard();
             if (content === null)
                 return;
+            // the browser may ask before it gives up the clipboard, so the
+            // annotation is kept from finishing its blur in the meantime (as
+            // for the colour pickers)
+            this.selectedView.annotationAction({ type: 'authentication', name: 'textPaste', value: '' });
+            let value = null;
             try {
-                this.selectedView.annotationAction({ type: 'paste', name: '', value: await content });
+                value = await content;
             }
             catch (e) {
                 // clipboard access not allowed
                 console.log(e);
             }
+            // sent even without content, so that the annotation gets its focus back
+            this.selectedView.annotationAction({ type: 'paste', name: '', value });
         });
         ActionHub.get('textCut').on('request', (source) => this.selectedView.annotationAction({ type: 'cut', name: '', value: '' }));
 
