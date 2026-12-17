@@ -40,7 +40,7 @@ CXX = clang++
 CXXSTD = c++11
 BINDIR ?= MacOS
 R_HOME ?= $(SRCDIR)/../../../Frameworks/R.framework/Versions/Current/Resources
-MFLAGS += -mmacosx-version-min=10.13
+MFLAGS += -mmacosx-version-min=12
 CXXFLAGS += -std=$(CXXSTD) $(MFLAGS)
 LDFLAGS += \
 	-L$(SRCDIR)/../../../Frameworks \
