@@ -47,8 +47,8 @@ elif os.uname()[0] == "Linux":
 elif os.uname()[0] == "Darwin":
     libraries = [ "boost_filesystem", "boost_system" ]
     library_dirs = [ tld + '/../Frameworks' ]
-    extra_compile_args = [ '-mmacosx-version-min=10.13' ]
-    extra_link_args = [ "-framework", "Foundation", '-mmacosx-version-min=10.13' ]
+    extra_compile_args = [ '-mmacosx-version-min=12' ]
+    extra_link_args = [ "-framework", "Foundation", '-mmacosx-version-min=12' ]
     protoc_path = 'protoc'
 else:
     raise RuntimeError("Shouldn't get here!")
