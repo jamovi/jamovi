@@ -483,7 +483,15 @@ class Annotation extends HTMLElement implements IAnnotation {
             this.cancelBlur();
             return;
         }
-            
+
+        if (action.type === 'release') {
+            // whatever held up the blur is done: finish it, unless the
+            // focus has come back
+            if ( ! this.editor.hasFocus())
+                this._blur(null);
+            return;
+        }
+
         this.editor.focus();
         if (this.lastSelection)
             this.editor.setSelection(this.lastSelection.index, this.lastSelection.length);

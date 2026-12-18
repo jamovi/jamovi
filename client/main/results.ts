@@ -71,6 +71,11 @@ export class ResultsView extends HTMLElement {
             else
                 this.selectedView.annotationAction({ type: 'format', name: 'color', value: source.name === 'tcReset' ? '' : source.title });
         });
+        // opening a colour picker holds the annotation's blur (authentication,
+        // above); closing it lets go, which finishes the blur unless the
+        // annotation has its focus back (a colour was chosen)
+        ActionHub.get('textColor').on('menuHidden', () => this.selectedView.annotationAction({ type: 'release', name: 'textColor', value: '' }));
+        ActionHub.get('textBackColor').on('menuHidden', () => this.selectedView.annotationAction({ type: 'release', name: 'textBackColor', value: '' }));
         ActionHub.get('textBackColor').on('request', (source) => {
             if (source.name === 'textBackColor')
                 this.selectedView.annotationAction({ type: 'authentication', name: 'textBackColor', value: '' });

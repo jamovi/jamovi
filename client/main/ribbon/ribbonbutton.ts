@@ -226,6 +226,13 @@ export class RibbonButton extends ButtonElement implements RibbonItem {
                 action.do(item);
                 this.hideMenu();
             });
+
+            // however the menu was closed (an item chosen, escape, or a
+            // click elsewhere), so that whatever opening it held up can let go
+            this.menu.addEventListener('menu-hidden', (event: CustomEvent) => {
+                if (event.target === this.menu)
+                    ActionHub.get(this.name).trigger('menuHidden', this);
+            });
         }
 
         this._menuGroup.addItem(item);
