@@ -543,7 +543,7 @@ class _Handlers:
         part = request.match_info.get('part') or 'js'
         try:
             module_path = self._session.modules.get(module_name).path
-            if part == 'js':
+            if part in ('js', 'js.map'):  # the ui, and its sourcemap
                 path = os.path.join(module_path, 'ui', analysis_name.lower() + '.' + part)
             else:
                 path = os.path.join(module_path, 'analyses', analysis_name.lower() + '.' + part)

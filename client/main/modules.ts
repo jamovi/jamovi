@@ -319,6 +319,18 @@ export class ModulesBase extends EventMap<IModulesModel> {
     create?(module: IModuleMeta): void;
 }
 
+// a module's ui links its sourcemap (ui/<name>.js.map) by a relative url,
+// which doesn't resolve from the blob: url the ui is imported from (see
+// importUI() in analysisui/main.ts), so it's made absolute. the ui is named
+// by its url too, rather than the blob's, in devtools
+function linkSourceMap(uijs: string, ns: string, name: string): string {
+    let match = /\n\/\/# sourceMappingURL=[^\s]+\s*$/.exec(uijs);
+    if (match === null)
+        return uijs;
+    let url = new URL(`../analyses/${ ns }/${ name.toLowerCase() }`, window.location.href).href;
+    return uijs.substring(0, match.index) + `\n//# sourceURL=${ url }\n//# sourceMappingURL=${ url }/js.map\n`;
+}
+
 class Module {
 
     _ns: string;
@@ -408,6 +420,13 @@ class Module {
                         current[prop] = analysisMeta[prop];
                     }
                 }
+
+                for (let name in this._moduleDefn) {
+                    let defn = this._moduleDefn[name];
+                    if (typeof defn.uijs === 'string')
+                        defn.uijs = linkSourceMap(defn.uijs, this._ns, name);
+                }
+
                 this._status = 'ok';
             }
             catch (e) {

@@ -349,6 +349,25 @@ try {
     const uiAsESM = (appVersionAsInt >= 290000);
     const uiApiPath = path.join(__dirname, 'uiapi.js');
 
+    // the sources in a sourcemap are named by their paths relative to it,
+    // and the ui is bundled in a temp directory, so they'd be named as
+    // ../../../(etc.)/build/js/<file>. they're named js/<file> instead (as
+    // in the module's source), and the api jamovi/uiapi.js
+    const tidySourceMap = function(mapPath, jsBuildDir, uiApiPath) {
+        let map = JSON.parse(fs.readFileSync(mapPath, 'utf-8'));
+        let mapDir = path.dirname(mapPath);
+        map.sources = map.sources.map((source) => {
+            let abs = path.resolve(mapDir, source);
+            if (abs === uiApiPath)
+                return 'jamovi/uiapi.js';
+            let rel = path.relative(jsBuildDir, abs);
+            if ( ! rel.startsWith('..') && ! path.isAbsolute(rel))
+                return 'js/' + rel.split(path.sep).join('/');
+            return path.basename(abs);
+        });
+        fs.writeFileSync(mapPath, JSON.stringify(map));
+    };
+
     if (args['build-hash'])
         packageInfo['build-hash'] = args['build-hash'];
 
@@ -485,6 +504,10 @@ try {
                 // arguments), and read module.exports, so the bundle is
                 // commonjs (an iife with a globalName would declare its own
                 // `module` and shadow jamovi's)
+                //
+                // for 29+, a sourcemap is written beside it (<name>.js.map),
+                // which jamovi serves (but only devtools reads), see
+                // tidySourceMap()
                 if (uiAsESM) {
                     await esbuild.build({
                         entryPoints: [ sOutPath ],
@@ -494,8 +517,11 @@ try {
                         platform: 'browser',
                         inject: [ uiApiPath ],
                         alias: { jamovi: uiApiPath },
+                        sourcemap: 'linked',
+                        sourcesContent: true,
                         logLevel: 'warning',
                     });
+                    tidySourceMap(uOutPath + '.map', jsBuildDir, uiApiPath);
                 }
                 else {
                     await esbuild.build({
