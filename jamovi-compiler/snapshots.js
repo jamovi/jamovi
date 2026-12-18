@@ -631,6 +631,36 @@ const R460jmv = R460base.concat([
     'afex', 'sem', 'semPlot'
 ]);
 
+const R462base = included.concat([
+    'jmvcore',
+    'R6', 'RColorBrewer', 'backports', 'base64enc', 'brio', 'commonmark', 'cpp11',
+    'curl', 'devEMF', 'evaluate', 'farver', 'fastmap', 'fontBitstreamVera',
+    'fontLiberation', 'magrittr', 'otel', 'praise', 'rappdirs', 'rprojroot', 'sys',
+    'utf8', 'uuid', 'viridisLite', 'xfun', 'yaml', 'Rcpp', 'S7', 'askpass', 'cli',
+    'crayon', 'data.table', 'digest', 'fontquiver', 'fs', 'generics', 'glue',
+    'highr', 'jsonlite', 'labeling', 'mime', 'pkgconfig', 'ps', 'remotes', 'rlang',
+    'stargazer', 'stringi', 'tinytex', 'withr', 'xtable', 'RInside', 'RProtoBuf',
+    'cachem', 'desc', 'diffobj', 'htmltools', 'isoband', 'knitr', 'lifecycle',
+    'openssl', 'processx', 'xml2', 'zip', 'callr', 'fontawesome', 'gtable',
+    'jmvReadWrite', 'jquerylib', 'memoise', 'openxlsx', 'sass', 'scales',
+    'systemfonts', 'vctrs', 'waldo', 'bslib', 'gdtools', 'ggplot2', 'pillar',
+    'pkgbuild', 'purrr', 'stringr', 'textshaping', 'tidyselect', 'pkgload', 'ragg',
+    'rmarkdown', 'tibble', 'dplyr', 'testthat', 'tidyr', 'broom', 'officer',
+    'flextable', 'rvg', 'export'
+]);
+
+const R462jmv = R462base.concat([
+    'carData', 'contfrac', 'matrixStats', 'mnormt', 'nloptr', 'numDeriv',
+    'pbivnorm', 'quadprog', 'Deriv', 'Formula', 'GPArotation', 'MatrixModels',
+    'RcppArmadillo', 'RcppEigen', 'SparseM', 'abind', 'bibtex', 'coda',
+    'colorspace', 'cowplot', 'deSolve', 'elliptic', 'estimability', 'fracdiff',
+    'ggrepel', 'ggridges', 'lavaan', 'minqa', 'modelr', 'mvnormtest', 'mvtnorm',
+    'pbapply', 'plyr', 'rbibutils', 'ssanv', 'timeDate', 'urca', 'zoo', 'Rdpack',
+    'emmeans', 'exactci', 'hypergeo', 'lmtest', 'psych', 'quantreg', 'reshape2',
+    'BayesFactor', 'exact2x2', 'forecast', 'reformulas', 'vcd', 'doBy', 'lme4',
+    'lmerTest', 'pbkrtest', 'car', 'afex'
+]);
+
 export default {
     '4.0.2': {
         mran_url: 'https://packagemanager.posit.co/cran/2020-08-24',
@@ -692,5 +722,14 @@ export default {
         }),
         base_packages: R460base,
         jmv_packages: R460jmv,
+    },
+    '4.6.2': {
+        mran_url: (process.platform === 'linux' ? undefined : 'https://repo.jamovi.org/cran/2026-12-15,https://packagemanager.posit.co/cran/2026-12-15'),
+        arch_urls : (process.platform !== 'linux' ? undefined : {
+            arm64: 'https://repo.jamovi.org/cran-linux/2026-12-15/arm64,https://packagemanager.posit.co/cran/2026-12-15',
+            x64:   'https://repo.jamovi.org/cran-linux/2026-12-15/x64,https://packagemanager.posit.co/cran/2026-12-15',
+        }),
+        base_packages: R462base,
+        jmv_packages: R462jmv,
     },
 };

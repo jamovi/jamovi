@@ -2,11 +2,11 @@
 FROM ubuntu:resolute AS base
 RUN apt-get update && apt-get upgrade -y
 
-FROM jamovi/jamovi-deps:28.1 AS r-base
+FROM jamovi/jamovi-deps:29 AS r-base
 
 RUN apt-get update && apt-get upgrade -y
 
-ENV R_VERSION 4.6.0
+ENV R_VERSION 4.6.2
 
 
 ##### NODE #####

@@ -51,7 +51,7 @@ export const R = {
     title: 'R: A Language and environment for statistical computing',
     publisher: '(Version 4.6) [Computer software]. Retrieved from https://cran.r-project.org',
     url: 'https://cran.r-project.org',
-    extra: 'R packages retrieved from CRAN snapshot 2026-05-11'
+    extra: 'R packages retrieved from CRAN snapshot 2026-12-15'
 };
 
 // what there is in the html of a reference
