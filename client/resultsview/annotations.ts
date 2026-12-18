@@ -6,7 +6,7 @@ import Heading from './heading';
 import {registerNodeObject} from '../common/utils/formatio';
 
 export interface AnnotationAction {
-    type: 'authentication' | 'copy' | 'paste' | 'cut' | 'undo' | 'redo' | 'format' | 'clean';
+    type: 'authentication' | 'release' | 'copy' | 'paste' | 'cut' | 'undo' | 'redo' | 'format' | 'clean';
     name: string;
     value: any;
 }
