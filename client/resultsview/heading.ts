@@ -300,6 +300,11 @@ export class Heading extends HTMLElement implements IAnnotation {
     }
 
     processToolbarAction(action: AnnotationAction) {
+        if (action.type === 'authentication') {
+            this.cancelBlur();
+            return;
+        }
+
         this.refocus();
         this.cancelBlur();
 
@@ -308,7 +313,10 @@ export class Heading extends HTMLElement implements IAnnotation {
                 document.execCommand("copy");
             break;
             case 'paste':
-                document.execCommand("paste");
+                // content is the clipboard, as read by the host (see textPaste
+                // in main/results.ts). headings are a single line of plain text
+                if (action.value?.text)
+                    document.execCommand('insertText', false, action.value.text.replace(/\s*[\r\n]+\s*/g, ' '));
             break;
             case 'cut':
                 document.execCommand("cut");
