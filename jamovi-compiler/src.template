@@ -26,4 +26,10 @@ view.layout = ui.extend({
     controls: <%= elements.controls %>
 });
 
+<% if (elements.bindings) { %>
+const bindings = <%= elements.bindings %>;
+
+module.exports = { view : view, options: options, bindings: bindings };
+<% } else { %>
 module.exports = { view : view, options: options };
+<% } %>

@@ -9,7 +9,7 @@ f();
 
 import path from 'path';
 import fs from 'fs-extra';
-import browserify from 'browserify';
+import * as esbuild from 'esbuild-wasm';
 import yaml from 'js-yaml';
 import JSZip from 'jszip';
 import walkSync from 'walk-sync';
@@ -346,6 +346,9 @@ try {
     if (minAppAsInt > appVersionAsInt)
         throw `This module requires a newer version of jamovi (minApp: ${ packageInfo.minApp } > ${ appVersion })`;
 
+    const uiAsESM = (appVersionAsInt >= 290000);
+    const uiApiPath = path.join(__dirname, 'uiapi.js');
+
     if (args['build-hash'])
         packageInfo['build-hash'] = args['build-hash'];
 
@@ -468,17 +471,42 @@ try {
                 console.log('wrote: ' + path.basename(bOutPath));
             }
 
-            uicompiler(analysisPath, uiPath, jsPath, basename, sTemplPath, sOutPath);
+            uicompiler(analysisPath, uiPath, jsPath, basename, sTemplPath, sOutPath, { compileCodeBindings: uiAsESM });
 
             if (isBuilding || isInstallingTo) {
 
-                let stream = fs.createWriteStream(uOutPath);
-
-                await new Promise((resolve) => {
-                    browserify(sOutPath, { standalone: 'module' })
-                        .bundle().pipe(stream);
-                    stream.on('close', resolve);
-                });
+                // jamovi 29+ imports the ui as an es module, whose default
+                // export is { view, options }. its api (ui, View, FormatDef,
+                // etc.) is the module 'jamovi', and is injected where code
+                // uses it as free variables (as older ui code does)
+                //
+                // older jamovis evaluate it inside a function providing
+                // local `module` and `exports` objects (and the api as
+                // arguments), and read module.exports, so the bundle is
+                // commonjs (an iife with a globalName would declare its own
+                // `module` and shadow jamovi's)
+                if (uiAsESM) {
+                    await esbuild.build({
+                        entryPoints: [ sOutPath ],
+                        outfile: uOutPath,
+                        bundle: true,
+                        format: 'esm',
+                        platform: 'browser',
+                        inject: [ uiApiPath ],
+                        alias: { jamovi: uiApiPath },
+                        logLevel: 'warning',
+                    });
+                }
+                else {
+                    await esbuild.build({
+                        entryPoints: [ sOutPath ],
+                        outfile: uOutPath,
+                        bundle: true,
+                        format: 'cjs',
+                        platform: 'browser',
+                        logLevel: 'warning',
+                    });
+                }
 
                 console.log('wrote: ' + path.basename(uOutPath));
             }
