@@ -11,6 +11,13 @@ type BindingPart = {
     sourceNames: string[];
     logic?: 'and' | 'or';
 }
+// the code in a binding (as in enable: ({ return ... })), which the compiler
+// makes a function of, and replaces in the binding with {#index}
+export type CodeBinding = {
+    fn: (ui: ViewResources) => any;
+    sources: string[];
+}
+
  const isBindingPart = (obj: any): obj is BindingPart => {
     return obj !== null && typeof obj === 'object' && typeof (obj as any).bindFunction === 'function';
 };
@@ -24,10 +31,12 @@ export class LayoutActionManager {
     _executingActions: number = 0;
     _initializingData: number = 0;
     _initialised: boolean = false;
+    _codeBindings: CodeBinding[];
 
-    constructor(view: View) {
+    constructor(view: View, codeBindings: CodeBinding[] = [ ]) {
 
         this._view = view;
+        this._codeBindings = codeBindings;
 
         this._bindingActions = {};
         if (Array.isArray(this._view.events)) {
@@ -102,11 +111,26 @@ export class LayoutActionManager {
     }
 
     _resolveBindCode(syntax: string, startIndex: number): BindingPart {
-        let start = startIndex+1;
+
+        let match = /^\{#([0-9]+)\}/.exec(syntax.substring(startIndex));
+        let binding = match ? this._codeBindings[parseInt(match[1])] : undefined;
+        if (binding !== undefined) {
+            return {
+                bindFunction: binding.fn,
+                startIndex: startIndex,
+                inverted: false,
+                endIndex: startIndex + match[0].length - 1,
+                sourceNames: binding.sources,
+            };
+        }
+
+        // code which wasn't compiled (perhaps assigned to a property by an
+        // event handler) can't be run, as there's no eval
+        console.log(`WARNING: The code in the binding '${ syntax }' can't be run, as it wasn't compiled with the module.`);
+
         let open = 1;
-        let end = -1;
-        let code = 'return false;';
-        for (let i = start; i < syntax.length - 1; i++) {
+        let end = syntax.length - 1;
+        for (let i = startIndex + 1; i < syntax.length - 1; i++) {
             if (syntax[i] === '{')
                 open += 1;
             else if (syntax[i] === '}')
@@ -118,20 +142,12 @@ export class LayoutActionManager {
             }
         }
 
-        let sourceNames: string[] = [];
-        if (end !== -1) {
-            code = syntax.substring(start, end);
-            sourceNames = Array.from(new Set([...code.matchAll(/ui\['(.*?)'\]/g)].map(m => m[1])));  // finds all options used by snippet
-        }
-        else
-            console.log("WARNING: Code binding close } is missing.");
-
         return {
-            bindFunction: new Function('ui', code) as ((ui: ViewResources) => any),
+            bindFunction: () => false,
             startIndex: startIndex,
             inverted: false,
-            endIndex: end === -1 ? syntax.length - 1 : end,
-            sourceNames: sourceNames
+            endIndex: end,
+            sourceNames: [ ],
         };
     }
 
