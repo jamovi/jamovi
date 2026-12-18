@@ -1002,7 +1002,7 @@ class Server:
                 f"default-src 'self';"
                 f" font-src 'self' data:;"
                 f" img-src 'self' data:;"
-                f" script-src 'self' 'unsafe-eval' 'unsafe-inline';"
+                f" script-src 'self' blob: 'unsafe-inline';"
                 f" style-src 'self' 'unsafe-inline';"
                 f" frame-src 'self' {hosts} https://www.jamovi.org;"
                 f" connect-src 'self' data:;"
