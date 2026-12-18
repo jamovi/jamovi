@@ -1,4 +1,4 @@
-/* jshint evil: true, strict: true */
+/* jshint strict: true */
 
 'use strict';
 
@@ -17,7 +17,7 @@ import { FormatDef, NumberFormat } from './formatdef';
 import DefaultControls from './defaultcontrols';
 import LayoutUpdateCheck from './layoutupdatecheck';
 import View, { utils } from './actions';
-import LayoutActionManager from './layoutactionmanager';
+import LayoutActionManager, { CodeBinding } from './layoutactionmanager';
 import AddonBox from './addonbox';
 import AddonHost from './addonhost';
 import { applyMagicEvents as ApplyMagicEvents, applyMagicEventsForCtrl as ApplyMagicEventsForCtrl } from './applymagicevents';
@@ -31,11 +31,45 @@ import { MissingAddon, addonPrefix } from '../common/addons';
 declare global {
     function s_(key: string, formats?: { [key: string]: (string|number); } | (string|number)[] | string, options?: { prefix: string; postfix: string; }): string;
     interface Window {
+        jamovi: UIApi;
         s_: (key: string, formats?: { [key: string]: (string|number); } | (string|number)[] | string, options?: { prefix: string; postfix: string; }) => string;
     }
 }
 
 window.s_ = I18ns.get('app')._;
+
+// the api a module's ui code uses, as the module 'jamovi' (the compiler
+// makes this from globalThis.jamovi, see jamovi-compiler/uiapi.js)
+type UIApi = {
+    ui: typeof ui,
+    View: typeof View,
+    DefaultControls: typeof DefaultControls,
+    FormatDef: typeof FormatDef,
+    Format: typeof Format,
+    utils: typeof utils,
+};
+
+window.jamovi = { ui, View, DefaultControls, FormatDef, Format, utils };
+
+// a module's ui, as the compiler builds it: an es module whose default
+// export is the analysis' view and options
+type UIDef = {
+    view: any,
+    options: any[],
+    createView?: new () => View,
+    bindings?: CodeBinding[],
+};
+
+async function importUI(uijs: string): Promise<UIDef> {
+    const url = URL.createObjectURL(new Blob([ uijs ], { type: 'text/javascript' }));
+    try {
+        const module = await import(/* @vite-ignore */ url);
+        return module.default;
+    }
+    finally {
+        URL.revokeObjectURL(url);
+    }
+}
 
 function ready(fn: () => void) {
     if (document.readyState !== 'loading')
@@ -250,7 +284,7 @@ class Analysis {
 
     // an addon is passed its addon, an analysis its addons (already
     // constructed, as each needs a place in its layout)
-    constructor(def: string, i18nDef: I18nData, jamoviVersion, id: number, addon?: AddonDef, addons: Analysis[] = [ ]) {
+    constructor(optionsViewInfo: UIDef, i18nDef: I18nData, jamoviVersion, id: number, addon?: AddonDef, addons: Analysis[] = [ ]) {
 
         this.id = id;
 
@@ -269,20 +303,6 @@ class Analysis {
         this.translate = this.translate.bind(this);
         window._ = this.translate.bind(this);
         window.n_ = this.translateN.bind(this);
-
-        const createOptionsView = new Function('ui', 'DefaultControls', 'FormatDef', 'Format', 'View', 'utils', `
-    return (function() {
-        const module = {};
-        const exports = {};
-        let result = (function () {
-            ${def}
-            return typeof module.exports !== 'undefined' ? module.exports : window.module;
-        })();
-        return result;
-    })();
-    `);
-
-        let optionsViewInfo = createOptionsView(ui, DefaultControls, FormatDef, Format, View, utils);
 
         let options = optionsViewInfo.options;
         let layoutDef = optionsViewInfo.view.layout;
@@ -328,7 +348,7 @@ class Analysis {
                 }, 0);
             });
 
-            let actionManager = new LayoutActionManager(this.viewTemplate);
+            let actionManager = new LayoutActionManager(this.viewTemplate, optionsViewInfo.bindings);
             let optionsManager = new Options(options, this.translate);
             actionManager.onExecutingStateChanged = function(state) {
                 if (state)
@@ -618,7 +638,7 @@ function loadAnalysis(def, i18nDef: I18nData, appI18nDef: I18nData, jamoviVersio
         $optionsBlock.append($moduleDetails);
     }
     else {
-        return requestData('columns', null, true).then(data => {
+        return requestData('columns', null, true).then(async data => {
 
             dataResources = { columns: data.columns };
 
@@ -626,12 +646,13 @@ function loadAnalysis(def, i18nDef: I18nData, appI18nDef: I18nData, jamoviVersio
             // left as the global ones
             let addons = [ ];
             for (let addonDef of addonDefs ?? [ ]) {
-                let addon = loadAddon(addonDef, jamoviVersion, id);
+                let addon = await loadAddon(addonDef, jamoviVersion, id);
                 if (addon !== null)
                     addons.push(addon);
             }
 
-            analysis = new Analysis(def, i18nDef, jamoviVersion, id, undefined, addons);
+            const uiDef = await importUI(def);
+            analysis = new Analysis(uiDef, i18nDef, jamoviVersion, id, undefined, addons);
 
             let title = analysis.getTitle();
             $title.replaceChildren(title);
@@ -665,12 +686,13 @@ function loadAnalysis(def, i18nDef: I18nData, appI18nDef: I18nData, jamoviVersio
     }
 }
 
-function loadAddon(addonDef: AddonDef, jamoviVersion: string, id: number): Analysis | null {
+async function loadAddon(addonDef: AddonDef, jamoviVersion: string, id: number): Promise<Analysis | null> {
     // an addon which can't be loaded is left out, rather than taking its
     // parent with it
     let addon: Analysis;
     try {
-        addon = new Analysis(addonDef.uijs, addonDef.i18n, jamoviVersion, id, addonDef);
+        const uiDef = await importUI(addonDef.uijs);
+        addon = new Analysis(uiDef, addonDef.i18n, jamoviVersion, id, addonDef);
     }
     catch (e) {
         console.log(`Could not load addon ${ addonDef.ns }::${ addonDef.name }`, e);
