@@ -12,13 +12,16 @@ import webbrowser
 import platform
 
 
+# debug can be specified with --debug, or with JAMOVI_DEBUG (or env.conf)
+debug = '--debug' in sys.argv or conf.get('debug', False) not in (False, '', '0', 'false', 'False')
+
 log = logging.getLogger('jamovi')
 if not sys.executable.endswith('pythonw.exe'):
     formatter = logging.Formatter('%(asctime)s - %(name)s - %(message)s')
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(formatter)
     log.addHandler(handler)
-    log.setLevel(logging.DEBUG if conf.get('debug') else logging.INFO)
+    log.setLevel(logging.DEBUG if debug else logging.INFO)
 
 
 mem_limit = conf.get('memory_limit_session', None)
@@ -48,16 +51,11 @@ async def main():  # run down below()
 
     session_id = conf.get('session_id', None)
 
-    # debug can be specified with --debug, or with JAMOVI_DEBUG (or env.conf)
-    debug = '--debug' in sys.argv or conf.get('debug', False) not in (False, '', '0', 'false', 'False')
     stdin_slave = '--stdin-slave' in sys.argv
     start_wb = '--start-wb' in sys.argv
 
     conf.set('devel', '--devel' in sys.argv)
     conf.set('debug', debug)
-
-    if debug:
-        log.setLevel(logging.DEBUG)
 
     if '--if=*' in sys.argv:
         bind_host = ''
