@@ -21,9 +21,15 @@ let uiCtrlSchemas = yaml.load(fs.readFileSync(uiCtrlSchemasPath));
 let currentBasename = '';
 let magicHandlers = false;
 
-const uicompile = function(analysisPath, uiPath, jsPath, basename, sTemplPath, outPath) {
+// the code ({ ... }) in the bindings of the ui being compiled, see
+// extractCodeBindings(). null when it's left in the bindings, for jamovi to
+// compile (jamovi < 29)
+let codeBindings = null;
+
+const uicompile = function(analysisPath, uiPath, jsPath, basename, sTemplPath, outPath, options = { }) {
 
     currentBasename = basename;
+    codeBindings = options.compileCodeBindings ? [ ] : null;
 
     let content = fs.readFileSync(analysisPath, 'utf-8');
     let analysis = yaml.load(content);
@@ -90,6 +96,14 @@ const uicompile = function(analysisPath, uiPath, jsPath, basename, sTemplPath, o
     let compiler = _.template(template);
 
     let elements = createUIElementsFromYaml(uiData);
+
+    elements.bindings = null;
+    if (codeBindings !== null && codeBindings.length > 0) {
+        let list = codeBindings.map((binding) => {
+            return `\t{ sources: ${ JSON.stringify(binding.sources) }, fn: function(ui) { ${ binding.code } } }`;
+        });
+        elements.bindings = '[\n' + list.join(',\n') + '\n]';
+    }
 
     analysis.constructor = createConstructorCode(jus, jsPath, basename);
 
@@ -519,7 +533,7 @@ const createChildTree = function(list, indent) {
                 copy += indent + "\t" + "template:\n" + data.ctrls + "\t" + indent;
             }
             else
-                copy += indent + "\t" + name + ": " + JSON.stringify(child[name]);
+                copy += indent + "\t" + name + ": " + JSON.stringify(extractCodeBindings(child[name]));
         }
         copy += "\n";
         copy = indent + "{\n" +  copy + indent + "}";
@@ -529,6 +543,59 @@ const createChildTree = function(list, indent) {
     }
 
     return { ctrls: ctrlList, events: events };
+};
+
+// a binding (a property such as enable: (a && b)) can contain code, as in
+// enable: ({ return ui['a'].value().length > 0; }). for jamovi 29+, which
+// doesn't eval, each piece of code is compiled into the ui as a function, and
+// replaced in the binding with a reference to it, {#index}. its sources (the
+// options it uses, whose changes re-evaluate it) are found here too
+const extractCodeBindings = function(value) {
+
+    if (codeBindings === null || typeof value !== 'string')
+        return value;
+
+    let trimmed = value.trim();
+    if ( ! trimmed.startsWith('(') || ! trimmed.endsWith(')'))
+        return value;
+
+    let result = '';
+    let i = 0;
+    while (i < value.length) {
+        if (value[i] !== '{') {
+            result += value[i];
+            i++;
+            continue;
+        }
+
+        // the braces are matched as jamovi < 29 matches them
+        let open = 1;
+        let end = -1;
+        for (let j = i + 1; j < value.length - 1; j++) {
+            if (value[j] === '{')
+                open += 1;
+            else if (value[j] === '}')
+                open -= 1;
+            if (open === 0) {
+                end = j;
+                break;
+            }
+        }
+
+        if (end === -1)
+            throw `${ currentBasename }.u.yaml: the code in the binding '${ value }' is missing a closing }`;
+
+        let code = value.substring(i + 1, end);
+        let sources = new Set();
+        for (let match of code.matchAll(/\bui\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"])(.*?)\2\s*\])/g))
+            sources.add(match[1] ?? match[3]);
+
+        result += `{#${ codeBindings.length }}`;
+        codeBindings.push({ code: code, sources: [ ...sources ] });
+        i = end + 1;
+    }
+
+    return result;
 };
 
 const processEnum = function(type, value) {

@@ -9,7 +9,7 @@ f();
 
 import path from 'path';
 import fs from 'fs-extra';
-import browserify from 'browserify';
+import * as esbuild from 'esbuild-wasm';
 import yaml from 'js-yaml';
 import JSZip from 'jszip';
 import walkSync from 'walk-sync';
@@ -18,6 +18,31 @@ import needle from 'needle';
 import Log from 'log';
 import _ from 'underscore';
 import child_process from 'child_process';
+
+// esbuild-wasm runs in a child node process, which deletes most of its
+// environment variables before starting (see its bin/esbuild). on windows this
+// includes SystemRoot, without which openssl can't gather entropy, and it fails
+// with 'entropy source strength too weak'. so on windows we have the child seed
+// its random number generator on start up, while SystemRoot is still there.
+// NODE_OPTIONS is only set for the (synchronous) spawn, so that other child
+// processes don't inherit it
+function esbuildBuild(options) {
+    if (process.platform !== 'win32')
+        return esbuild.build(options);
+
+    const original = process.env.NODE_OPTIONS;
+    const seed = "--import=data:text/javascript,import{randomBytes}from'node:crypto';randomBytes(1)";
+    process.env.NODE_OPTIONS = original ? `${ original } ${ seed }` : seed;
+    try {
+        return esbuild.build(options);
+    }
+    finally {
+        if (original === undefined)
+            delete process.env.NODE_OPTIONS;
+        else
+            process.env.NODE_OPTIONS = original;
+    }
+}
 
 const ARGS = [
     { name: 'build',   alias: 'b', type: String },
@@ -44,6 +69,8 @@ const ARGS = [
     { name: 'index', type: Number },
     { name: 'assume-app-version', type: String },
     { name: 'build-hash', type: String },
+    { name: 'ref', type: String },
+    { name: 'subdir', type: String },
 ];
 
 import temp from 'temp';
@@ -54,8 +81,10 @@ import uicompiler from './uicompiler.js';
 import compileR from './compilerr.js';
 import parseR from './parser.js';
 import utils from './utils.js';
+import { findInstalledAnalysis, resolveAddonFor, unknownParentNames } from './addons.js';
 import installer from './installer.js';
 import docker from './docker.js';
+import remote from './remote.js';
 import sourcify from './sourcify.js';
 import i18n from './i18n.js';
 import log from 'log';
@@ -73,6 +102,9 @@ try {
     usage += '    jmc --prepare path\n';
     usage += '    jmc --install path     [--home path|docker:container]\n';
     usage += '    jmc --check            [--home path]\n';
+    usage += '\n';
+    usage += '    --build and --install also take a git url in place of path\n';
+    usage += '                     [--ref branch|tag|commit] [--subdir path]\n';
     usage += '\n';
     usage += '    jmc --i18n path  --create code     [--verbose]\n';
     usage += '                     --update [code]   [--verbose]\n';
@@ -150,6 +182,16 @@ try {
     else {
         console.log(usage);
         process.exit(0);
+    }
+
+    // a url gets cloned into a temp dir, and built from there
+    if (remote.isUrl(srcDir)) {
+        if (args.prepare)
+            throw '--prepare needs a local path, because it writes the generated files into the source';
+        srcDir = remote.fetch(srcDir, { ref: args.ref, subdir: args.subdir });
+    }
+    else if (args.ref || args.subdir) {
+        throw '--ref and --subdir only apply when building from a url';
     }
 
     // '--home docker:container' builds the module in a container off that
@@ -329,6 +371,28 @@ try {
     if (minAppAsInt > appVersionAsInt)
         throw `This module requires a newer version of jamovi (minApp: ${ packageInfo.minApp } > ${ appVersion })`;
 
+    const uiAsESM = (appVersionAsInt >= 290000);
+    const uiApiPath = path.join(__dirname, 'uiapi.js');
+
+    // the sources in a sourcemap are named by their paths relative to it,
+    // and the ui is bundled in a temp directory, so they'd be named as
+    // ../../../(etc.)/build/js/<file>. they're named js/<file> instead (as
+    // in the module's source), and the api jamovi/uiapi.js
+    const tidySourceMap = function(mapPath, jsBuildDir, uiApiPath) {
+        let map = JSON.parse(fs.readFileSync(mapPath, 'utf-8'));
+        let mapDir = path.dirname(mapPath);
+        map.sources = map.sources.map((source) => {
+            let abs = path.resolve(mapDir, source);
+            if (abs === uiApiPath)
+                return 'jamovi/uiapi.js';
+            let rel = path.relative(jsBuildDir, abs);
+            if ( ! rel.startsWith('..') && ! path.isAbsolute(rel))
+                return 'js/' + rel.split(path.sep).join('/');
+            return path.basename(abs);
+        });
+        fs.writeFileSync(mapPath, JSON.stringify(map));
+    };
+
     if (args['build-hash'])
         packageInfo['build-hash'] = args['build-hash'];
 
@@ -451,17 +515,49 @@ try {
                 console.log('wrote: ' + path.basename(bOutPath));
             }
 
-            uicompiler(analysisPath, uiPath, jsPath, basename, sTemplPath, sOutPath);
+            uicompiler(analysisPath, uiPath, jsPath, basename, sTemplPath, sOutPath, { compileCodeBindings: uiAsESM });
 
             if (isBuilding || isInstallingTo) {
 
-                let stream = fs.createWriteStream(uOutPath);
-
-                await new Promise((resolve) => {
-                    browserify(sOutPath, { standalone: 'module' })
-                        .bundle().pipe(stream);
-                    stream.on('close', resolve);
-                });
+                // jamovi 29+ imports the ui as an es module, whose default
+                // export is { view, options }. its api (ui, View, FormatDef,
+                // etc.) is the module 'jamovi', and is injected where code
+                // uses it as free variables (as older ui code does)
+                //
+                // older jamovis evaluate it inside a function providing
+                // local `module` and `exports` objects (and the api as
+                // arguments), and read module.exports, so the bundle is
+                // commonjs (an iife with a globalName would declare its own
+                // `module` and shadow jamovi's)
+                //
+                // for 29+, a sourcemap is written beside it (<name>.js.map),
+                // which jamovi serves (but only devtools reads), see
+                // tidySourceMap()
+                if (uiAsESM) {
+                    await esbuildBuild({
+                        entryPoints: [ sOutPath ],
+                        outfile: uOutPath,
+                        bundle: true,
+                        format: 'esm',
+                        platform: 'browser',
+                        inject: [ uiApiPath ],
+                        alias: { jamovi: uiApiPath },
+                        sourcemap: 'linked',
+                        sourcesContent: true,
+                        logLevel: 'warning',
+                    });
+                    tidySourceMap(uOutPath + '.map', jsBuildDir, uiApiPath);
+                }
+                else {
+                    await esbuildBuild({
+                        entryPoints: [ sOutPath ],
+                        outfile: uOutPath,
+                        bundle: true,
+                        format: 'cjs',
+                        platform: 'browser',
+                        logLevel: 'warning',
+                    });
+                }
 
                 console.log('wrote: ' + path.basename(uOutPath));
             }
@@ -510,6 +606,18 @@ try {
             }
             if (analysis.hidden === true)
                 aObj.hidden = true;
+            if ('interfaceVersion' in analysis)
+                aObj.interfaceVersion = analysis.interfaceVersion;
+            if (analysis.addonFor) {
+                const parentId = (typeof analysis.addonFor === 'object' ? analysis.addonFor.analysis : analysis.addonFor);
+                const parent = findInstalledAnalysis(paths.home, parentId);
+                aObj.addonFor = resolveAddonFor(analysis.addonFor, parent);
+                if (parent !== null && utils.exists(resultsPath)) {
+                    const results = yaml.load(fs.readFileSync(resultsPath, 'utf-8'));
+                    for (let name of unknownParentNames(results, parent))
+                        console.log(`warning: ${ basename }.r.yaml clears with parent:${ name }, but ${ parentId } has no option ${ name }`);
+                }
+            }
             if (analysis.arbitraryCode) {
                 if (rVersion === '4.1.2') {  // 2.3+
                     // jamovi 2.3.0 -> 2.3.7 fail with arbitrary code
@@ -565,6 +673,39 @@ try {
                 let to = path.join(modDir, 'data', dataset.path);
                 fs.copySync(from, to);
                 console.log('copied', dataset.path);
+            }
+        }
+
+        let docsDir = path.join(defDir, 'docs');
+
+        if (utils.exists(docsDir)) {
+            let docsOutDir = path.join(modDir, 'docs');
+            fs.emptyDirSync(docsOutDir);
+            fs.copySync(docsDir, docsOutDir);
+            for (let relPath of walkSync(docsDir, { directories: false }))
+                console.log('copied: ' + path.join('docs', relPath).replace(/\\/g, '/'));
+        }
+
+        if (packageInfo.menuIcons) {
+            if (typeof packageInfo.menuIcons !== 'object' || Array.isArray(packageInfo.menuIcons))
+                throw 'menuIcons must be a mapping of menu group to icon path';
+
+            for (let group in packageInfo.menuIcons) {
+                let iconPath = packageInfo.menuIcons[group];
+                if (typeof iconPath !== 'string' || ! iconPath.toLowerCase().endsWith('.svg'))
+                    throw `menuIcons: icon for '${ group }' must be an .svg file`;
+                let from = path.resolve(defDir, iconPath);
+                let rel = path.relative(defDir, from);
+                if (rel.startsWith('..') || path.isAbsolute(rel))
+                    throw `menuIcons: icon for '${ group }' must be inside the jamovi/ directory`;
+                if ( ! utils.exists(from))
+                    throw `menuIcons: icon for '${ group }' not found: ${ iconPath }`;
+                rel = rel.replace(/\\/g, '/');
+                packageInfo.menuIcons[group] = rel;
+                if (isBuilding || isInstallingTo) {
+                    fs.copySync(from, path.join(modDir, rel));
+                    console.log('copied', rel);
+                }
             }
         }
 
