@@ -19,6 +19,31 @@ import Log from 'log';
 import _ from 'underscore';
 import child_process from 'child_process';
 
+// esbuild-wasm runs in a child node process, which deletes most of its
+// environment variables before starting (see its bin/esbuild). on windows this
+// includes SystemRoot, without which openssl can't gather entropy, and it fails
+// with 'entropy source strength too weak'. so on windows we have the child seed
+// its random number generator on start up, while SystemRoot is still there.
+// NODE_OPTIONS is only set for the (synchronous) spawn, so that other child
+// processes don't inherit it
+function esbuildBuild(options) {
+    if (process.platform !== 'win32')
+        return esbuild.build(options);
+
+    const original = process.env.NODE_OPTIONS;
+    const seed = "--import=data:text/javascript,import{randomBytes}from'node:crypto';randomBytes(1)";
+    process.env.NODE_OPTIONS = original ? `${ original } ${ seed }` : seed;
+    try {
+        return esbuild.build(options);
+    }
+    finally {
+        if (original === undefined)
+            delete process.env.NODE_OPTIONS;
+        else
+            process.env.NODE_OPTIONS = original;
+    }
+}
+
 const ARGS = [
     { name: 'build',   alias: 'b', type: String },
     { name: 'prepare', alias: 'p', type: String },
@@ -509,7 +534,7 @@ try {
                 // which jamovi serves (but only devtools reads), see
                 // tidySourceMap()
                 if (uiAsESM) {
-                    await esbuild.build({
+                    await esbuildBuild({
                         entryPoints: [ sOutPath ],
                         outfile: uOutPath,
                         bundle: true,
@@ -524,7 +549,7 @@ try {
                     tidySourceMap(uOutPath + '.map', jsBuildDir, uiApiPath);
                 }
                 else {
-                    await esbuild.build({
+                    await esbuildBuild({
                         entryPoints: [ sOutPath ],
                         outfile: uOutPath,
                         bundle: true,
