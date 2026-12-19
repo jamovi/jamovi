@@ -210,6 +210,7 @@ export default class ModulesAuxView extends AuxView {
 
         this.listen(modules, 'change:modules', this.requestUpdate);
         this.listen(modules, 'modulesChanged', this.requestUpdate);
+        this.listen(modules, 'moduleVisibilityChanged', this.requestUpdate);
         this.listen(available, 'change:modules', this.requestUpdate);
         this.listen(available, 'change:status', this.requestUpdate);
         this.listen(available, 'change:progress', this.requestUpdate);
@@ -218,6 +219,7 @@ export default class ModulesAuxView extends AuxView {
         const settings = this.model.settings();
         this.listen(settings, 'change:permissions_library_side_load', this.updateSideloadButton);
         this.listen(settings, 'change:permissions_library_add_remove', this.requestUpdate);
+        this.listen(settings, 'change:permissions_library_show_hide', this.requestUpdate);
         this.listen(settings, 'change:permissions_library_browseable', this.onBrowseableChanged);
 
         this.update();
@@ -586,6 +588,10 @@ export default class ModulesAuxView extends AuxView {
 
     canAddRemoveModules(): boolean {
         return this.model.settings().getSetting('permissions_library_add_remove', false);
+    }
+
+    canShowHideModules(): boolean {
+        return this.model.settings().getSetting('permissions_library_show_hide', false);
     }
 
     canBrowseLibrary(): boolean {
@@ -1185,6 +1191,7 @@ export default class ModulesAuxView extends AuxView {
             isInstalling ? 'installing' : 'idle',
             module.ops.join(','),
             addRemove ? 'add-remove' : 'no-add-remove',
+            this.canShowHideModules() ? 'show-hide' : 'no-show-hide',
         ].join('|');
 
         if (actions.dataset.signature === signature) {
@@ -1212,6 +1219,26 @@ export default class ModulesAuxView extends AuxView {
 
         if (addRemove && ! isInstalling && module.ops.includes('update'))
             actions.append(this.createInstallButton(module, 'update'));
+
+        // whether the module's analyses are in the Analyses ribbon
+        const canShowHide = this.canShowHideModules() && (module.ops.includes('show') || module.ops.includes('hide'));
+        // an eye, as in the analyses panel, at the start of the row
+        if (canShowHide && ! isInstalling) {
+            const hide = module.ops.includes('hide');
+            const label = hide
+                ? _('Hide module {moduleName} from the Analyses ribbon', { moduleName: this.getModuleLabel(module) })
+                : _('Show module {moduleName} in the Analyses ribbon', { moduleName: this.getModuleLabel(module) });
+            const button = h('button', {
+                type: 'button',
+                class: 'aux-module-ribbon',
+                'data-state': hide ? 'visible' : 'hidden',
+                'data-action': 'show-hide',
+                'aria-label': label,
+                title: label,
+            });
+            button.addEventListener('click', () => this.model.modules().setModuleVisibility(module.name, ! hide));
+            actions.append(button);
+        }
 
         if (addRemove && module.ops.includes('remove')) {
             const button = this.createActionButton(_('Remove'), () => this.uninstallModule(module), false, 'subtle', '', 'remove');
@@ -1419,26 +1446,22 @@ export default class ModulesAuxView extends AuxView {
             actions.replaceChildren(this.createInstallProgress(installState, {
                 cancelAction: () => this.cancelInstallModule(module),
             }));
+            // the actions no longer match their signature, so the next full
+            // render mustn't take them as up to date
+            delete actions.dataset.signature;
             this.restoreActionFocus(card, actions, focusedAction);
             return;
         }
 
-        const source = module.url || module.path;
-        if (! source)
+        // the install's over (i.e. cancelled): the card's actions are as for
+        // any card, Remove and Show/Hide included, so they're drawn as they are
+        // for any card
+        const state = this.getModuleCards().find(cardState => cardState.module.name === module.name);
+        if (state === undefined)
             return;
 
-        const focusedAction = this.captureActionFocus(actions);
-        actions.replaceChildren();
-
-        if (this.canAddRemoveModules()) {
-            if (module.ops.includes('install'))
-                actions.append(this.createInstallButton(module, 'install'));
-
-            if (module.ops.includes('update'))
-                actions.append(this.createInstallButton(module, 'update'));
-        }
-
-        this.restoreActionFocus(card, actions, focusedAction);
+        delete actions.dataset.signature;
+        this.updateModuleCardActions(card, state.module, state.installable, state.installedInLibrary);
     }
 
     installModule(module: IModuleMeta): void {

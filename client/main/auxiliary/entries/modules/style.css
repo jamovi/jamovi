@@ -426,6 +426,51 @@
     order: -1;
 }
 
+/* the ribbon toggle: an eye, as in the analyses panel, first in the row */
+.aux-module-ribbon {
+    order: -2;
+    position: relative;
+    flex: 0 0 auto;
+    align-self: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: transparent;
+    cursor: pointer;
+}
+
+.aux-module-ribbon::before {
+    content: '';
+    position: absolute;
+    inset: 5px;
+    background: #888888;
+    mask: var(--eye) center / contain no-repeat;
+}
+
+.aux-module-ribbon[data-state='hidden']::before {
+    mask-image: var(--eye-off);
+}
+
+/* in the ribbon is the usual case, so it's quieter */
+.aux-module-ribbon[data-state='visible']::before {
+    background: #BBBBBB;
+}
+
+.aux-module-ribbon:hover {
+    background: #F0F0F0;
+}
+
+.aux-module-ribbon:hover::before {
+    background: #3E6DA9;
+}
+
+[keyboardfocus="true"] .aux-module-ribbon:focus {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+}
+
 .aux-module-actions > .aux-module-action-button {
     margin-inline-start: auto;
 }
@@ -675,6 +720,11 @@
 /* forced colours replace backgrounds, so state shown only through them (the
    active filter, search highlights, the progress fill) uses system colours */
 @media (forced-colors: active) {
+    .aux-module-ribbon::before,
+    .aux-module-ribbon[data-state='visible']::before {
+        background: CanvasText;
+    }
+
     .aux-module-tab.active {
         outline: 2px solid Highlight;
         outline-offset: -2px;
