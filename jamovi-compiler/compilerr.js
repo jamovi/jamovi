@@ -14,6 +14,23 @@ import temp from 'temp';
 // dependencies whose data/ is needed at runtime
 const REQUIRES_DATA = [ 'rnaturalearth', 'rnaturalearthhires' ];
 
+// packages which are never installed into a module, whether they're listed as
+// dependencies or remotes. jamovi provides jmv (its library is available to all
+// modules, both when building and at runtime), and the others are only used
+// during development
+const NEVER_INSTALL = [
+    'jmv',
+    'jmvtools', 'testthat', 'devtools', 'roxygen2', 'covr', 'usethis',
+    'pkgdown', 'lintr', 'spelling',
+];
+
+// 'user/SomePackage@v1.0' -> 'SomePackage'
+const remotePackageName = function(remote) {
+    let parts = remote.split('/');
+    let name = parts[parts.length - 1];
+    return name.replace(/@.*$/, '');
+};
+
 temp.track();
 
 const compile = function(srcDir, moduleDir, paths, packageInfo, rVersion, rArch, log, options) {
@@ -118,14 +135,13 @@ const compile = function(srcDir, moduleDir, paths, packageInfo, rVersion, rArch,
     depends = depends.concat(imports);
     depends = depends.concat(suggests);
     depends = depends.concat(linkingTo);
-    // extract package names from remote specs (e.g. 'user/SomePackage@v1.0' -> 'SomePackage')
-    // so they aren't installed from CRAN — they'll be handled by the remotes install below
-    let remotePackageNames = remotes.map(remote => {
-        let parts = remote.split('/');
-        let name = parts[parts.length - 1];
-        return name.replace(/@.*$/, '');
-    });
 
+    remotes = remotes.filter(x => ! NEVER_INSTALL.includes(remotePackageName(x)));
+    // extract package names from remote specs so they aren't installed from
+    // CRAN — they'll be handled by the remotes install below
+    let remotePackageNames = remotes.map(remotePackageName);
+
+    depends = depends.filter(x => ! NEVER_INSTALL.includes(x));
     depends = depends.filter(x => included.indexOf(x) === -1);
     depends = depends.filter(x => installed.indexOf(x) === -1);
     depends = depends.filter(x => remotePackageNames.indexOf(x) === -1);
