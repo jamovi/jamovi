@@ -19,28 +19,47 @@ import Log from 'log';
 import _ from 'underscore';
 import child_process from 'child_process';
 
-// esbuild-wasm runs in a child node process, which deletes most of its
-// environment variables before starting (see its bin/esbuild). on windows this
-// includes SystemRoot, without which openssl can't gather entropy, and it fails
-// with 'entropy source strength too weak'. so on windows we have the child seed
-// its random number generator on start up, while SystemRoot is still there.
-// NODE_OPTIONS is only set for the (synchronous) spawn, so that other child
-// processes don't inherit it
+// esbuild-wasm runs in a child node process, which needs some changes to its
+// environment:
+//
+// - it's spawned as 'node', which is looked up in the PATH. it should always be
+//   the node we're running under (i.e. the one bundled with jmvtools), and never
+//   a system node, so its directory is the only thing we put in the PATH
+//
+// - it deletes most of its environment variables before starting (see its
+//   bin/esbuild). on windows this includes SystemRoot, without which openssl
+//   can't gather entropy, and it fails with 'entropy source strength too weak'.
+//   so on windows we have the child seed its random number generator on start
+//   up, while SystemRoot is still there
+//
+// these are only set for the (synchronous) spawn, so that other child processes
+// don't inherit them
 function esbuildBuild(options) {
-    if (process.platform !== 'win32')
-        return esbuild.build(options);
+    const env = {
+        PATH: path.dirname(process.execPath),
+    };
 
-    const original = process.env.NODE_OPTIONS;
-    const seed = "--import=data:text/javascript,import{randomBytes}from'node:crypto';randomBytes(1)";
-    process.env.NODE_OPTIONS = original ? `${ original } ${ seed }` : seed;
+    if (process.platform === 'win32') {
+        const seed = "--import=data:text/javascript,import{randomBytes}from'node:crypto';randomBytes(1)";
+        env.NODE_OPTIONS = [ process.env.NODE_OPTIONS, seed ].filter(Boolean).join(' ');
+    }
+
+    const original = {};
+    for (const name in env) {
+        original[name] = process.env[name];
+        process.env[name] = env[name];
+    }
+
     try {
         return esbuild.build(options);
     }
     finally {
-        if (original === undefined)
-            delete process.env.NODE_OPTIONS;
-        else
-            process.env.NODE_OPTIONS = original;
+        for (const name in original) {
+            if (original[name] === undefined)
+                delete process.env[name];
+            else
+                process.env[name] = original[name];
+        }
     }
 }
 
