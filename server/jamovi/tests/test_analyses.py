@@ -338,7 +338,7 @@ def test_an_analysis_carries_its_addons_options(temp_dir):
     addons/<ns>/<name>/<option>, and the active addons go to the client"""
 
     modules, _ = anova_with_duncan()
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
     analysis = analyses._construct(2, 'anova', 'jmv')
 
     assert [ (a.ns, a.name) for a in analysis.addons ] == [ ('jdmrt', 'dmrt') ]
@@ -355,7 +355,7 @@ def test_an_unreadable_addon_is_left_out(temp_dir):
 
     modules, anova = anova_with_duncan()
     anova.addons.append(('missing', 'addon'))
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
     analysis = analyses._construct(2, 'anova', 'jmv')
 
     assert analysis.load_error is False
@@ -368,7 +368,7 @@ def test_an_unreadable_addon_doesnt_have_its_analysis_recreated(temp_dir):
 
     modules, anova = anova_with_duncan()
     anova.addons.append(('missing', 'addon'))
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
 
     options = Options.create(anova.defn['options'])
     analyses.create(2, 'anova', 'jmv', options.as_pb())
@@ -388,7 +388,7 @@ def test_a_skipped_addon_goes_to_jmvcore_as_a_setting(temp_dir):
     anova.skipped_addons.append(('jdmrt', 'dmrt', (2, 3)))
     anova.interface_version = 4
     modules._modules['jdmrt'].title = 'jDMRT'
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
     analysis = analyses._construct(2, 'anova', 'jmv')
 
     assert analysis.addons == [ ]
@@ -410,7 +410,7 @@ def test_a_skipped_addon_goes_to_jmvcore_as_a_setting(temp_dir):
 def test_an_analysis_without_skipped_addons_sends_nothing(temp_dir):
 
     modules, _ = anova_with_duncan()
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
     analysis = analyses._construct(2, 'anova', 'jmv')
 
     options_pb = jcoms.AnalysisOptions()
@@ -423,7 +423,7 @@ def missing_addon_analysis(temp_dir):
     a file made where they are"""
     modules, anova = anova_with_duncan()
     anova.addons.clear()
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
 
     options = Options.create(anova.defn['options'])
     options_pb = options.as_pb()
@@ -472,7 +472,7 @@ def test_an_installed_addon_cant_be_removed(temp_dir):
     """only an addon which isn't installed is removed this way"""
 
     modules, anova = anova_with_duncan()
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
     analyses.create(2, 'anova', 'jmv', Options.create(anova.defn['options']).as_pb())
     analysis = analyses[2]
     assert 'addons/jdmrt/dmrt/alpha' in analysis.options.as_pb().names
@@ -489,7 +489,7 @@ def test_an_installed_addon_isnt_missing(temp_dir):
     missing"""
 
     modules, anova = anova_with_duncan()
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
     analysis = analyses._construct(2, 'anova', 'jmv')
     assert analysis.missing_addons() == [ ]
 
@@ -509,7 +509,7 @@ def test_an_analysis_is_recreated_when_its_addon_is_skipped(temp_dir):
     already open"""
 
     modules, anova = anova_with_duncan()
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
     options = Options.create(anova.defn['options'])
     analyses.create(2, 'anova', 'jmv', options.as_pb())
     assert analyses[2].skipped_addons == [ ]
@@ -529,7 +529,7 @@ def test_an_analysis_cant_use_the_addons_names(temp_dir):
 
     modules, anova = anova_with_duncan()
     anova.defn['options'].append({ 'name': 'addons/jdmrt/dmrt/alpha', 'type': 'Number' })
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
     analysis = analyses._construct(2, 'anova', 'jmv')
 
     assert analysis.load_error is True
@@ -540,7 +540,7 @@ def test_analyses_are_recreated_when_their_addons_change(temp_dir):
 
     modules, anova = anova_with_duncan()
     anova.addons.clear()
-    analyses = Analyses(FakeDataset(temp_dir), modules)
+    analyses = Analyses(FakeProject(temp_dir), modules)
 
     options = Options.create(anova.defn['options'])
     options.set_value('dep', 'yield')
