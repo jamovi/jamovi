@@ -482,6 +482,32 @@ def test_read_parquet_corrupt(dataset_model: DataSetModel, tmp_path: Path):
         read(dataset_model, str(path), lambda x: None)
 
 
+def test_read_parquet_damaged_data(dataset_model: DataSetModel, tmp_path: Path):
+    """so is one where it's only the data which is damaged"""
+    path = tmp_path / "data.parquet"
+    pq.write_table(pa.table({"x": list(range(1000))}), path)
+    contents = path.read_bytes()
+    half = len(contents) // 2
+    path.write_bytes(contents[:4] + bytes(half - 4) + contents[half:])
+    with pytest.raises(FileCorruptError):
+        read(dataset_model, str(path), lambda x: None)
+
+
+def test_read_parquet_damaged_name(dataset_model: DataSetModel, tmp_path: Path):
+    """so is one with a column name which isn't text"""
+    path = tmp_path / "name.parquet"
+    pq.write_table(pa.table({"cafe": [1, 2]}), path, store_schema=False)
+    path.write_bytes(path.read_bytes().replace(b"cafe", b"caf\xe9"))
+    with pytest.raises(FileCorruptError):
+        read(dataset_model, str(path), lambda x: None)
+
+
+def test_read_parquet_missing(dataset_model: DataSetModel, tmp_path: Path):
+    """one which can't be accessed isn't"""
+    with pytest.raises(FileNotFoundError):
+        read(dataset_model, str(tmp_path / "missing.parquet"), lambda x: None)
+
+
 FOREVER = 2**63 - 1  # i.e. infinity from duckdb
 END_OF_9999 = 253402300799  # 9999-12-31 23:59:59 in seconds
 
