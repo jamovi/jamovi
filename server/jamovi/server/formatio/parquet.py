@@ -7,7 +7,6 @@ integer and text columns with fewer than 50 unique values are nominal.
 """
 
 import json
-from datetime import UTC
 from datetime import date
 from datetime import timedelta
 
@@ -31,6 +30,7 @@ MAX_LEVELS = 49  # 50 or more unique values isn't nominal (see reader.py)
 BATCH_SIZE = 65536
 EPOCH = date(1970, 1, 1)
 SUBSECONDS = { 's': 1, 'ms': 1e3, 'us': 1e6, 'ns': 1e9 }
+UTC = '+00:00'  # because 'UTC' needs a time zone database, which windows lacks
 
 
 def get_readers():
@@ -299,29 +299,39 @@ def _to_text(array):
 
     if (types.is_string(arrow_type)
             or types.is_large_string(arrow_type)
-            or types.is_string_view(arrow_type)):
-        strings = array.cast(pa.string())
-    elif types.is_fixed_size_binary(arrow_type):
-        # i.e. uuids
-        strings = _from_python(array, lambda v: v.hex())
-    elif (types.is_binary(arrow_type)
+            or types.is_string_view(arrow_type)
+            or types.is_binary(arrow_type)
             or types.is_large_binary(arrow_type)
             or types.is_binary_view(arrow_type)):
-        # strings written without a utf-8 annotation are read as binary
+        # strings written without a utf-8 annotation are read as binary, and
+        # those with one aren't always valid utf-8. arrow only checks this
+        # when casting from binary
+        array = array.cast(pa.binary())
         try:
             strings = array.cast(pa.string())
         except pa.ArrowInvalid:
             strings = _from_python(array, lambda v: v.decode('utf-8', 'replace'))
+    elif types.is_fixed_size_binary(arrow_type):
+        # i.e. uuids
+        strings = _from_python(array, lambda v: v.hex())
     elif types.is_timestamp(arrow_type):
         strings = _timestamps_to_text(array)
+    elif types.is_date(arrow_type):
+        strings = _from_python(_to_days(array), _date_label)
     elif types.is_time(arrow_type):
         # python's time has microsecond resolution
-        strings = _from_python(array.cast(pa.time64('us'), safe=False), str)
+        array = array.cast(pa.time64('us'), safe=False)
+        strings = _from_scalars(array, _temporal_label)
+    elif types.is_duration(arrow_type):
+        if arrow_type.unit == 'ns':
+            # as does its timedelta
+            array = array.cast(pa.duration('us'), safe=False)
+        strings = _from_scalars(array, _temporal_label)
     elif types.is_nested(arrow_type):
         # as in jsonlines.py, lists and objects become json
-        strings = _from_python(
+        strings = _from_scalars(
             array,
-            lambda v: json.dumps(v, default=str, ensure_ascii=False))
+            lambda v: json.dumps(v, default=_for_json, ensure_ascii=False))
     else:
         strings = _from_python(array, str)
 
@@ -333,16 +343,64 @@ def _timestamps_to_text(array):
     """timestamps -> strings, as xlsx.py writes date-times, i.e. str() of a
     python datetime: 2024-01-31 13:45:00 (+01:00 if there's a time zone)"""
 
-    # python's datetime has microsecond resolution
-    tz = array.type.tz
+    if array.type.unit == 'ns':
+        # python's datetime has microsecond resolution
+        array = array.cast(pa.timestamp('us', tz=array.type.tz), safe=False)
+
     try:
-        return _from_python(array.cast(pa.timestamp('us', tz=tz), safe=False), str)
+        pa.scalar(0, array.type).as_py()
     except (pa.ArrowException, ValueError, KeyError):
         # the time zone isn't available on this system, so use UTC
-        array = array.cast(pa.timestamp('us'), safe=False)
-        return _from_python(array, lambda v: str(v.replace(tzinfo=UTC)))
+        array = array.cast(pa.timestamp(array.type.unit, tz=UTC))
+
+    return _from_scalars(array, _timestamp_label)
+
+
+def _timestamp_label(scalar):
+    try:
+        return str(scalar.as_py())
+    except OverflowError:
+        # python only has the years 1 to 9999, and it could just be the time
+        # zone which takes it outside of those
+        return _temporal_label(scalar.cast(pa.timestamp(scalar.type.unit, tz=UTC)))
+
+
+def _temporal_label(scalar):
+    """str() of the equivalent python value, or if there isn't one, the number
+    it's stored as"""
+    try:
+        return str(scalar.as_py())
+    except OverflowError:
+        return str(scalar.value)
+
+
+def _for_json(value):
+    """json.dumps() calls this for anything it can't handle itself, starting
+    with the arrow value it's given"""
+
+    if not isinstance(value, pa.Scalar):
+        return str(value)  # i.e. a date
+
+    try:
+        return value.as_py()
+    except (pa.ArrowException, ValueError, KeyError, OverflowError):
+        # python can't represent something in here, so go down a level.
+        # json.dumps() calls this again for each of the values there
+        if isinstance(value, pa.StructScalar):
+            return { field.name: value[i] for i, field in enumerate(value.type) }
+        elif isinstance(value, pa.MapScalar):
+            return [ list(entry.values()) for entry in value.values ]
+        elif isinstance(value, pa.ListScalar):
+            return list(value.values)
+        else:
+            return _to_text(pa.array([ value ]))[0].as_py()
 
 
 def _from_python(array, to_str):
     values = [ None if v is None else to_str(v) for v in array.to_pylist() ]
+    return pa.array(values, pa.string())
+
+
+def _from_scalars(array, to_str):
+    values = [ to_str(v) if v.is_valid else None for v in array ]
     return pa.array(values, pa.string())

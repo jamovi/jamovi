@@ -482,6 +482,84 @@ def test_read_parquet_corrupt(dataset_model: DataSetModel, tmp_path: Path):
         read(dataset_model, str(path), lambda x: None)
 
 
+FOREVER = 2**63 - 1  # i.e. infinity from duckdb
+END_OF_9999 = 253402300799  # 9999-12-31 23:59:59 in seconds
+
+
+def test_read_parquet_timestamps_out_of_range(
+        dataset_model: DataSetModel,
+        tmp_path: Path):
+    """date-times which python can't represent don't prevent the file opening"""
+
+    # GIVEN date-times which aren't in the years 1 to 9999, or which aren't
+    # once they're in their time zone
+    path = str(tmp_path / "out_of_range.parquet")
+    pq.write_table(pa.table({
+        "us": pa.array([0, FOREVER, None], pa.timestamp("us")),
+        "ms": pa.array([0, FOREVER, None], pa.timestamp("ms")),
+        "zoned": pa.array(
+            [0, END_OF_9999 * 1000, None], pa.timestamp("ms", tz="Australia/Sydney")),
+    }), path)
+
+    # WHEN reading it in
+    read(dataset_model, path, lambda x: None)
+
+    # THEN they're numbers, or in UTC if that's enough, and the others are
+    # as they'd otherwise be
+    assert dataset_model["us"].get_values(0, 3) == [
+        "1970-01-01 00:00:00", str(FOREVER), ""]
+    assert dataset_model["ms"].get_values(0, 3) == [
+        "1970-01-01 00:00:00", str(FOREVER), ""]
+    assert dataset_model["zoned"].get_values(0, 3) == [
+        "1970-01-01 10:00:00+10:00", "9999-12-31 23:59:59+00:00", ""]
+
+
+def test_read_parquet_unknown_time_zone(dataset_model: DataSetModel, tmp_path: Path):
+    """UTC is used if the time zone isn't available"""
+    path = str(tmp_path / "unknown_zone.parquet")
+    zoned = pa.array([0, FOREVER], pa.timestamp("us", tz="Mars/Olympus"))
+    pq.write_table(pa.table({"zoned": zoned}), path)
+    read(dataset_model, path, lambda x: None)
+    assert dataset_model["zoned"].get_values(0, 2) == [
+        "1970-01-01 00:00:00+00:00", str(FOREVER)]
+
+
+def test_read_parquet_text_not_utf8(dataset_model: DataSetModel, tmp_path: Path):
+    """bytes which aren't valid utf-8 are replaced, in text as in binary"""
+    path = str(tmp_path / "latin1.parquet")
+    text = pa.array(["café".encode("latin-1"), b"tea"]).view(pa.string())
+    pq.write_table(pa.table({"text": text}), path)
+    read(dataset_model, path, lambda x: None)
+    assert dataset_model["text"].get_values(0, 2) == ["caf\ufffd", "tea"]
+
+
+def test_read_parquet_nested_out_of_range(dataset_model: DataSetModel, tmp_path: Path):
+    """nor do such values prevent the file opening when they're nested"""
+
+    # GIVEN nested values which python can't represent
+    path = str(tmp_path / "nested.parquet")
+    event = pa.struct([("id", pa.int64()), ("at", pa.timestamp("us")), ("on", pa.date32())])
+    pq.write_table(pa.table({
+        "list": pa.array(
+            [[1_700_000_000_123_456_789, None], [0]], pa.list_(pa.timestamp("ns"))),
+        "struct": pa.array(
+            [{"id": 1, "at": FOREVER, "on": 2**31 - 1}, {"id": 2, "at": 0, "on": 0}], event),
+        "map": pa.array([[("a", 1)], [("b", 0)]], pa.map_(pa.string(), pa.duration("ns"))),
+    }), path)
+
+    # WHEN reading it in
+    read(dataset_model, path, lambda x: None)
+
+    # THEN only those values are different
+    assert dataset_model["list"].get_values(0, 2) == [
+        '["2023-11-14 22:13:20.123456", null]', '["1970-01-01 00:00:00"]']
+    assert dataset_model["struct"].get_values(0, 2) == [
+        f'{{"id": 1, "at": "{FOREVER}", "on": "{2**31 - 1}"}}',
+        '{"id": 2, "at": "1970-01-01 00:00:00", "on": "1970-01-01"}']
+    assert dataset_model["map"].get_values(0, 2) == [
+        '[["a", "0:00:00"]]', '[["b", "0:00:00"]]']
+
+
 def test_read_dataset(dataset_model: DataSetModel, tmp_path: Path):
     """through formatio, column names are fixed up as for other formats"""
     path = str(tmp_path / "names.parquet")
