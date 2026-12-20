@@ -438,8 +438,7 @@ void ColumnW::insertLevel(int value, const char *label, const char *importValue,
     ColumnStruct *s = struc();
     Level *levels = _mm->resolve(s->levels);
     int lastIndex = s->levelsUsed - 1;
-    char *baseLabel = levels[lastIndex].label;
-    char *baseImportValue = levels[lastIndex].importValue;
+    Level newLevel = levels[lastIndex];
 
     bool ascending = true;
     bool descending = true;
@@ -452,59 +451,24 @@ void ColumnW::insertLevel(int value, const char *label, const char *importValue,
             descending = false;
     }
 
-    if (ascending == descending)
-    {
-        // if the levels are neither ascending nor descending
-        // then just add the level to the end
+    // if the levels are neither ascending nor descending
+    // then we just leave the new level at the end
 
-        Level &level = levels[lastIndex];
-        level.value = value;
-        level.label = baseLabel;
-        level.importValue = baseImportValue;
-        level.count = 0;
-        level.countExFiltered = 0;
-        level.pinned = pinned;
-    }
-    else
+    if (ascending != descending)
     {
-        bool inserted = false;
+        int index = lastIndex;
 
-        for (int i = lastIndex - 1; i >= 0; i--)
+        while (index > 0)
         {
-            Level &level = levels[i];
-            Level &nextLevel = levels[i+1];
-
-            if (ascending && level.value > value)
-            {
-                nextLevel = level;
-            }
-            else if (descending && level.value < value)
-            {
-                nextLevel = level;
-            }
-            else
-            {
-                nextLevel.value = value;
-                nextLevel.label = baseLabel;
-                nextLevel.importValue = baseImportValue;
-                nextLevel.count = 0;
-                nextLevel.countExFiltered = 0;
-                nextLevel.pinned = pinned;
-                inserted = true;
+            Level &level = levels[index - 1];
+            bool after = ascending ? level.value > value : level.value < value;
+            if ( ! after)
                 break;
-            }
+            levels[index] = level;
+            index--;
         }
 
-        if ( ! inserted)
-        {
-            Level &level = levels[0];
-            level.value = value;
-            level.label = baseLabel;
-            level.importValue = baseImportValue;
-            level.count = 0;
-            level.countExFiltered = 0;
-            level.pinned = pinned;
-        }
+        levels[index] = newLevel;
     }
 
     s->changes++;
