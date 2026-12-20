@@ -479,7 +479,9 @@ class Instance:
 
                         name = gen_output_column_name(desired_name)
 
-                        column = dataset.insert_column(dataset.column_count, name)
+                        # if it's produced again, it's the same column
+                        column_id = dataset.find_output_column_id(analysis_id, option_name, output.name)
+                        column = dataset.insert_column(dataset.column_count, name, id=column_id)
                         column.column_type = ColumnType.OUTPUT
                         column.description = output.description
                         column.output_analysis_id = analysis_id
@@ -575,6 +577,7 @@ class Instance:
                     if response is None:
                         response = jcoms.DataSetRR()
 
+                    dataset.keep_output_column_id(column)
                     dataset.delete_columns_by_id([column.id])
                     column_pb = response.schema.columns.add()
                     column_pb.id = column.id
