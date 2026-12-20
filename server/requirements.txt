@@ -72,5 +72,7 @@ scipy==1.18.1
     # via -r requirements.in
 truststore==0.10.5
     # via -r requirements.in
+tzdata==2026.6
+    # via -r requirements.in
 yarl==1.25.1
     # via aiohttp
