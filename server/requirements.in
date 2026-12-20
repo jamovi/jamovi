@@ -2,6 +2,7 @@ Cython
 PyYAML
 numpy==2.5.2
 scipy==1.18.1
+pyarrow==26.0.1
     # pinned to match the flatpak, which installs these as prebuilt wheels:
     # https://github.com/flathub/org.jamovi.jamovi/blob/master/org.jamovi.jamovi.yaml
     # any version here must have cp313 manylinux wheels for x86_64 AND aarch64
@@ -11,6 +12,8 @@ chardet
 nanomsg
 openpyxl
 pyexcel-ezodf
+tzdata
+    # windows doesn't have a time zone database for python to use
 aiohttp
 cryptography
 protobuf

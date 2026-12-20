@@ -52,6 +52,8 @@ propcache==0.5.4
     #   yarl
 protobuf==7.36.2
     # via -r requirements.in
+pyarrow==26.0.1
+    # via -r requirements.in
 pycparser==3.11
     # via cffi
 pyexcel-ezodf==0.3.4
@@ -69,6 +71,8 @@ pyyaml==6.0.3
 scipy==1.18.1
     # via -r requirements.in
 truststore==0.10.5
+    # via -r requirements.in
+tzdata==2026.6
     # via -r requirements.in
 yarl==1.25.1
     # via aiohttp
