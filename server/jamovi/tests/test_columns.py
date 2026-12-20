@@ -221,3 +221,41 @@ def test_import_value_lookup(empty_dataset: DataSet, order: tuple[int, ...]):
     # THEN only the row with that import value is missing
     assert [column.should_treat_as_missing(i) for i in range(3)] \
         == [False, False, True]
+
+
+@pytest.mark.parametrize(
+    ("missing", "value"),
+    [
+        (5, 3),  # inserted next to a missing level
+        (3, 3),  # the inserted level is the missing one
+        (1, 0),  # inserted at either end
+        (0, 0),
+        (9, 10),
+        (10, 10),
+    ],
+)
+@pytest.mark.parametrize("descending", [False, True])
+def test_insert_level_treat_as_missing(
+    empty_column: Column,
+    descending: bool,
+    missing: int,
+    value: int,
+):
+    """Inserting a level leaves each level with the right treat-as-missing"""
+    # GIVEN an integer column with ordered levels, and a missing value
+    column = empty_column
+    column.change(data_type=DataType.INTEGER, measure_type=MeasureType.NOMINAL)
+    column.set_missing_values([f"== {missing}"])
+    for existing in sorted((1, 5, 9), reverse=descending):
+        column.append_level(existing, f"label {existing}")
+
+    # WHEN a level is inserted
+    column.insert_level(value, f"label {value}", pinned=True)
+
+    # THEN it goes in order, and only the missing level is treated as missing
+    expected = sorted((1, 5, 9, value), reverse=descending)
+    assert [(level[0], level[1], level[5]) for level in column.levels] \
+        == [(v, f"label {v}", v == missing) for v in expected]
+
+    # AND only the inserted level is pinned
+    assert [level[0] for level in column.levels if level[3]] == [value]
