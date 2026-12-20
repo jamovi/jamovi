@@ -5,7 +5,10 @@ from datetime import datetime
 from datetime import time
 from datetime import timedelta
 from decimal import Decimal
+import os
 from pathlib import Path
+import subprocess
+import sys
 import typing
 
 import pyarrow as pa
@@ -600,3 +603,15 @@ def test_parquet_is_registered():
     assert formatio.is_supported("data.parquet")
     assert formatio.is_supported("DATA.PARQUET")
     assert formatio.readers["parquet"][1] is read
+
+
+def test_pyarrow_loaded_when_needed():
+    """pyarrow is large, so starting the server doesn't load it"""
+    script = (
+        "import sys; from jamovi.server import formatio; "
+        "print('parquet' in formatio.readers, 'pyarrow' in sys.modules)")
+    output = subprocess.check_output(
+        [sys.executable, "-c", script],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        text=True)
+    assert output.split() == ["True", "False"]

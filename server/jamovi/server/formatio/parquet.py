@@ -10,6 +10,7 @@ import json
 from contextlib import contextmanager
 from datetime import date
 from datetime import timedelta
+from importlib.util import find_spec
 
 from jamovi.core import ColumnType
 from jamovi.core import DataType
@@ -17,13 +18,8 @@ from jamovi.core import MeasureType
 
 from .exceptions import FileCorruptError
 
-try:
-    import pyarrow as pa
-    import pyarrow.compute as pc
-    import pyarrow.parquet as pq
-except ImportError:  # .parquet files can't be read without pyarrow
-    pa = None
 
+pa = pc = pq = None  # see _load_pyarrow()
 
 INT_MIN = -2147483648  # also the missing value for integer and nominal text
 INT_MAX = 2147483647
@@ -36,15 +32,25 @@ UTC = '+00:00'  # because 'UTC' needs a time zone database, which windows lacks
 
 def get_readers():
     """.parquet is only registered if pyarrow is available"""
-    if pa is None:
+    if find_spec('pyarrow') is None:
         return [ ]
     return [ ( 'parquet', read ) ]
+
+
+def _load_pyarrow():
+    """pyarrow is large, so it isn't loaded until there's a file to read"""
+    global pa, pc, pq
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
 
 
 def read(data, path, prog_cb, **_):
     """Read a .parquet file into a data set. The file is read twice, in
     batches: first to examine the values, and then (once the column types
     are decided) to fill them in"""
+
+    _load_pyarrow()
 
     with _reading():
         file = pq.ParquetFile(path)
