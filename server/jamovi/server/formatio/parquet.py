@@ -7,6 +7,7 @@ integer and text columns with fewer than 50 unique values are nominal.
 """
 
 import json
+from contextlib import contextmanager
 from datetime import date
 from datetime import timedelta
 
@@ -45,28 +46,28 @@ def read(data, path, prog_cb, **_):
     batches: first to examine the values, and then (once the column types
     are decided) to fill them in"""
 
-    try:
+    with _reading():
         file = pq.ParquetFile(path)
-    except pa.ArrowInvalid as e:
-        raise FileCorruptError() from e
 
     with file:
         row_count = file.metadata.num_rows
         total = max(row_count, 1)
-        fields = list(file.schema_arrow)
+
+        with _reading():
+            fields = [ (field.name, field.type) for field in file.schema_arrow ]
 
         def batches():
-            if len(fields) > 0:
+            with _reading():
                 yield from file.iter_batches(batch_size=BATCH_SIZE)
 
         if len(fields) == 0:
-            fields = [ pa.field('A', pa.null()) ]
+            fields = [ ('A', pa.null()) ]
 
         importers = [ ]
-        for field in fields:
-            column = data.append_column(field.name)
+        for name, arrow_type in fields:
+            column = data.append_column(name)
             column.column_type = ColumnType.DATA
-            importers.append(ColumnImporter(column, field.type))
+            importers.append(ColumnImporter(column, arrow_type))
 
         row_no = 0
         for batch in batches():
@@ -89,6 +90,17 @@ def read(data, path, prog_cb, **_):
 
     for importer in importers:
         importer.column.determine_dps()
+
+
+@contextmanager
+def _reading():
+    """if pyarrow can't make sense of the file, then it's corrupt"""
+    try:
+        yield
+    except (ValueError, OSError) as e:
+        if getattr(e, 'errno', None) is not None:
+            raise  # the file couldn't be accessed, which is something else
+        raise FileCorruptError() from e
 
 
 class ColumnImporter:
