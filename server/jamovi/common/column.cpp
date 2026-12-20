@@ -253,15 +253,9 @@ const char *Column::getLabel(int value) const
     if (value == INT_MIN)
         return "";
 
-    ColumnStruct *s = struc();
-    Level *levels = _mm->resolve(s->levels);
-
-    for (int i = 0; i < s->levelsUsed; i++)
-    {
-        Level &l = levels[i];
-        if (l.value == value)
-            return _mm->resolve(l.label);
-    }
+    const Level *level = rawLevel(value);
+    if (level != NULL)
+        return _mm->resolve(level->label);
 
     stringstream ss;
     ss << "level " << value << " not found in " << this->name();
@@ -273,19 +267,14 @@ const char *Column::getImportValue(int value) const
     if (value == INT_MIN)
         return "";
 
-    ColumnStruct *s = struc();
-    Level *levels = _mm->resolve(s->levels);
-
-    for (int i = 0; i < s->levelsUsed; i++)
+    const Level *level = rawLevel(value);
+    if (level != NULL)
     {
-        Level &l = levels[i];
-        if (l.value == value) {
-            char *iv = _mm->resolve(l.importValue);
-            if (iv[0] != '\0')
-                return iv;
-            else
-                return _mm->resolve(l.label);
-        }
+        const char *iv = _mm->resolve(level->importValue);
+        if (iv[0] != '\0')
+            return iv;
+        else
+            return _mm->resolve(level->label);
     }
 
     stringstream ss;
@@ -358,8 +347,29 @@ Level *Column::rawLevel(int value) const
 {
     ColumnStruct *s = struc();
     Level *levels = _mm->resolve(s->levels);
+    int count = s->levelsUsed;
 
-    for (int i = 0; i < s->levelsUsed; i++)
+    // this is called for every row, so we try a binary search first. levels are
+    // usually in ascending order, but needn't be (i.e. the user can reorder
+    // them), so a miss here doesn't mean the level doesn't exist
+    // (std::lower_bound() isn't used, as it requires them to be in order)
+
+    int low = 0;
+    int high = count;
+
+    while (low < high)
+    {
+        int mid = low + (high - low) / 2;
+        if (levels[mid].value < value)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+
+    if (low < count && levels[low].value == value)
+        return &levels[low];
+
+    for (int i = 0; i < count; i++)
     {
         Level &level = levels[i];
         if (level.value == value)
