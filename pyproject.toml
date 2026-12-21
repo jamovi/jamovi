@@ -22,7 +22,6 @@ build-backend = "poetry.core.masonry.api"
 [tool.poe.tasks]
 # QA-related tasks
 pylint = "pylint server/"
-tests = "docker-compose up tests --build"
 ruff-lint = "ruff check server/"
 ruff-lint-fix = "ruff check --fix server/"
 ruff-format = "ruff format server/"
