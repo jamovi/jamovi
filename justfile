@@ -14,10 +14,6 @@ build *args:
 dev *args:
     docker compose --profile dev up {{args}}
 
-# run the test suite
-test *args:
-    docker compose --profile tests up {{args}}
-
 # extract translatable strings and update the i18n catalogs (i18n/src, and the jmv and plots modules)
 # (the client is run from the parent directory, so references read jamovi/client/..., as in the existing catalogs)
 update-i18n:

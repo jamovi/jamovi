@@ -73,12 +73,6 @@ services:
       <<: *base_env
       JAMOVI_DEV_SERVER: "http://vite:5173"
 
-  test:
-    <<: *base
-    container_name: jamovi-tests
-    profiles: [tests]
-    command: ["/usr/bin/python3 -u -m pytest /usr/lib/jamovi/server/jamovi/tests"]
-
   vite:
       image: jonathonlove/vite:latest
       container_name: vite
