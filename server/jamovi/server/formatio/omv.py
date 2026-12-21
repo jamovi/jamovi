@@ -265,19 +265,15 @@ def write(project, path, prog_cb, html=None, is_template=False):
         #         pass
 
 
-_buffer = bytearray(512)
-
-
 def _read_string_from_table(stream, pos):
     final_pos = stream.seek(pos)
     if pos != final_pos:
         return ''
-    stream.readinto(_buffer)
-    try:
-        end = _buffer.index(bytes(1))  # find string terminator
-        return _buffer[0:end].decode('utf-8', errors='ignore')
-    except ValueError:
-        return _buffer.decode('utf-8', errors='ignore')
+    chunk = stream.read(512)
+    end = chunk.find(b'\0')  # find string terminator
+    if end != -1:
+        chunk = chunk[:end]
+    return chunk.decode('utf-8', errors='ignore')
 
 
 def replace_single_equals(formula):
