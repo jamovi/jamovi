@@ -540,6 +540,9 @@ ready(async() => {
         if (forcedFullScreen)
             return;
 
+        // choosing the layout replaces one waiting for the options to close
+        deferredSplitMode = null;
+
         let tab = ribbonModel.get('selectedTab');
         if (splitPanel.mode === 'mixed') {
             switch (tab) {
@@ -686,12 +689,17 @@ ready(async() => {
 
     let currentSplitMode = null;
     let forcedFullScreen = false;
+    // the layout to restore once the options close, and the one it replaces
+    let deferredSplitMode = null;
+    let deferredFromMode = null;
     window.onresize = function(event) {
         splitPanel.onWindowResize();
 
         if (window.innerWidth < 850 && currentSplitMode === null) {
             forcedFullScreen = true;
-            currentSplitMode = splitPanel.mode;
+            // a mode still waiting to be restored is the one to come back to
+            currentSplitMode = deferredSplitMode ?? splitPanel.mode;
+            deferredSplitMode = null;
             if (splitPanel.mode === 'mixed') {
                 let tab = ribbonModel.get('selectedTab');
                 switch (tab) {
@@ -709,13 +717,38 @@ ready(async() => {
         }
         else if (window.innerWidth > 880) {
              if (currentSplitMode !== null && splitPanel.mode !== currentSplitMode) {
-                splitPanel.setMode(currentSplitMode);
+                // with the options open, the side it'd bring back is behind
+                // them, and it would take the width the results are growing
+                // into: so it waits until they close
+                if (splitPanel._optionsVisible) {
+                    deferredSplitMode = currentSplitMode;
+                    deferredFromMode = splitPanel.mode;
+                }
+                else
+                    splitPanel.setMode(currentSplitMode);
             }
 
             currentSplitMode = null;
             forcedFullScreen = false;
         }
     };
+
+    // the options are closing: the layout waiting for them comes back, unless
+    // the layout's been changed in the meantime. from results mode, it comes
+    // back as they close (this runs before their transition), the data taking
+    // the space they leave, so the results don't change width
+    splitPanel.addEventListener('options-visibility-changed', () => {
+        if (deferredSplitMode === null || splitPanel._optionsVisible)
+            return;
+        const mode = deferredSplitMode;
+        deferredSplitMode = null;
+        if (splitPanel.mode !== deferredFromMode || splitPanel.mode === mode)
+            return;
+        if (mode === 'mixed' && deferredFromMode === 'results')
+            splitPanel.restoreMixedAsOptionsClose();
+        else
+            splitPanel.setMode(mode);
+    });
 
     let $fileName = document.querySelector('.header-file-name');
     instance.on('change:title', function(event) {
