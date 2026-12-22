@@ -321,6 +321,24 @@ class OptionFile(Option):
                 id_pb.o = NONE
 
 
+class OptionOutput(Option):
+    # { value, vars, synced }. vars was the names of its output columns, but
+    # the data set's output columns are the record of those (see
+    # Analysis.get_producing()), so vars is held as [ ], whatever comes in.
+    # it's written only into a saved file, for older versions (see
+    # Options.write_output_vars())
+
+    @staticmethod
+    def held(pb: AnalysisOption) -> AnalysisOption:
+        """pb as it's held: pb itself, or a copy of it with vars [ ]"""
+        value = read_value_from_pb(pb)
+        if not isinstance(value, dict) or value.get('vars') == [ ]:
+            return pb
+        held = AnalysisOption()
+        write_value_to_pb({ **value, 'vars': [ ] }, held)
+        return held
+
+
 class OptionArray(Option):
     # a list of values of its template's type. each keeps its place, so a
     # Variable losing its column is None
@@ -356,6 +374,7 @@ OptionTypes = {
     'Array': OptionArray,
     'Group': OptionGroup,
     'File': OptionFile,
+    'Output': OptionOutput,
 }
 
 
@@ -443,6 +462,9 @@ class Options:
                 continue
 
             new_pb = pb.options[i]
+            option = self._options.get(name)
+            if isinstance(option, OptionOutput):
+                new_pb = option.held(new_pb)
 
             changed = False
 
@@ -477,14 +499,16 @@ class Options:
 
         return changes
 
-    def get_producing(self):
-        producing = set()
-        for option in self._options.values():
-            if option.type == 'Output':
-                value = option.get_value()
-                if value is not None and 'vars' in value:
-                    producing.update(value['vars'])
-        return producing
+    def write_output_vars(self, vars_of: Callable[[str], list[str]], pb: AnalysisOptions):
+        """Writes into pb, a copy of the options for a file, the vars of each
+        Output: vars_of(its name). vars isn't held (see OptionOutput), but
+        older versions read it"""
+        for i, name in enumerate(pb.names):
+            if not isinstance(self._options.get(name), OptionOutput):
+                continue
+            value = read_value_from_pb(pb.options[i])
+            if isinstance(value, dict):
+                write_value_to_pb({ **value, 'vars': vars_of(name) }, pb.options[i])
 
     def get_using(self, include_addons=True):
         using = set()
