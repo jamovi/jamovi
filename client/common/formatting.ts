@@ -1,6 +1,17 @@
 
 'use strict';
 
+// the number format chosen in the settings (determFormat()'s settings): t
+// and n for numbers in general (significant figures or decimal places, and
+// how many), pt and p for p-values, and ds the decimal symbol
+export interface INumberFormat {
+    t: 'sf' | 'dp';
+    n: number;
+    pt: 'sf' | 'dp';
+    p: number;
+    ds: '.' | ',';
+}
+
 // determine the number of decimal places that the column needs to be formatted to
 
 export const determFormat = function(values, type, format, settings, maxNS?, minNS?) {

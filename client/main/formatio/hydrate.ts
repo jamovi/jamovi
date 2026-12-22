@@ -3,6 +3,7 @@
 import I18ns from '../../common/i18n';
 import { determFormat } from '../../common/formatting';
 import { format } from '../../common/formatting';
+import { INumberFormat } from '../../common/formatting';
 import { richMarkdown } from '../../common/htmlelementcreator';
 
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyz';
@@ -183,6 +184,10 @@ export interface IHydrateOptions {
     values?: IOptionValues;
     top?: boolean;
     analysisId?: number;
+    // the number format the results view shows the tables' numbers in (cf.
+    // ResultsPanel._getNumberFormat()); without it, determFormat()'s
+    // defaults (3 sf, p-values to 3 dp, '.' as the decimal symbol)
+    numberFormat?: INumberFormat;
     // an Html result hydrates as an IVerbatimHtml, its content untouched,
     // rather than being parsed into an IText/ITable (see hydrateHTML() vs
     // hydrateVerbatimHTML()) -- for htmlify.ts, which can render arbitrary
@@ -200,6 +205,7 @@ interface IHydrateContext {
     values: IOptionValues;
     top: boolean;
     analysisId: number;
+    numberFormat: INumberFormat | undefined;
     verbatimHtml: boolean;
 }
 
@@ -208,6 +214,7 @@ export function hydrate(pb: any, options: IHydrateOptions = {}): IElement {
         values: options.values ?? {},
         top: options.top ?? false,
         analysisId: options.analysisId ?? 0,
+        numberFormat: options.numberFormat,
         verbatimHtml: options.verbatimHtml ?? false,
     };
 
@@ -391,7 +398,7 @@ function hydrateElement(pb: any, target: IAddress, cursor: Array<string>, contex
 
     // append results objects to elements: table, image, or preformatted
     if (pb.table) {
-        element = hydrateTable(pb);
+        element = hydrateTable(pb, context.numberFormat);
         elements.push(element);
     }
     else if (pb.image) {
@@ -1182,7 +1189,7 @@ function ensureFormat(cellsByRow: Array<Array<ICell>>): void {
     }
 }
 
-function hydrateTable(tablePB: any): ITable {
+function hydrateTable(tablePB: any, numberFormat: INumberFormat | undefined): ITable {
     const columnsPB = tablePB.table.columns.filter((cPB) => [0, 2].includes(cPB.visible));
     const columnNames = columnsPB.map((columnPB) => columnPB.name);
     const nCols = columnsPB.length;
@@ -1230,7 +1237,7 @@ function hydrateTable(tablePB: any): ITable {
     // the column's (double) values, as resultsview/table.ts gives them
     const formatsByColumn = columnsPB.map((columnPB: any) => {
         const values = columnPB.cells.map((cellPB: any) => (cellPB.cellType === 'd') ? cellPB.d : undefined);
-        return determFormat(values, columnPB.type, columnPB.format, undefined);
+        return determFormat(values, columnPB.type, columnPB.format, numberFormat);
     });
     const [ cellsByColumn, footnotes ] = transmogrify(rawColumns, formatsByColumn);
 
