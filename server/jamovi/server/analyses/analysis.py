@@ -9,6 +9,7 @@ from base64 import urlsafe_b64encode
 import os
 import os.path
 
+from jamovi.core import ColumnType
 from jamovi.core import MeasureType
 from jamovi.server import jamovi_pb2 as jcoms
 from jamovi.server.options import ADDONS_SKIPPED
@@ -361,8 +362,18 @@ class Analysis:
     def get_using(self, include_addons=True):
         return self.options.get_using(include_addons)
 
-    def get_producing(self):
-        return self.options.get_producing()
+    def get_producing(self) -> set[str]:
+        """The names of the columns this analysis produces: its output
+        columns, as the data set has them"""
+        return { column.name for column in self._output_columns() }
+
+    def _output_columns(self, option_name=None):
+        # this analysis' output columns, or those of one of its Outputs
+        for column in self.dataset:
+            if (column.column_type is ColumnType.OUTPUT
+                    and column.output_analysis_id == self.id
+                    and (option_name is None or column.output_option_name == option_name)):
+                yield column
 
     def notify_changes(self, changes, renamed=None):
         if renamed:
@@ -411,6 +422,9 @@ class Analysis:
         self.results.options.CopyFrom(self.options.as_pb())
         clone = deepcopy(self.results)
         self.options.keep_file_ids(files, clone.options)
+        self.options.write_output_vars(
+            lambda option_name: [ column.name for column in self._output_columns(option_name) ],
+            clone.options)
         self._change_status_to_complete(clone.results, strip_content)
         return clone.SerializeToString()
 

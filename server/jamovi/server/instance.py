@@ -469,8 +469,6 @@ class Instance:
 
                 # add new columns
 
-                final_names = [ ]
-
                 for output in option_outputs.outputs:
 
                     desired_name = output.title
@@ -506,8 +504,6 @@ class Instance:
                                 and column.description != output.description):
                             column.description = output.description
                             column.output_assigned_column_description = output.description
-
-                    final_names.append(column.name)
 
                     if output.values is None:
                         if output.measure_type != column.measure_type:
@@ -562,11 +558,6 @@ class Instance:
                     column_pb = response.schema.columns.add()
                     controller.populate_column_schema(column, column_pb, True)
                     column_pb.dataChanged = True
-
-                option_value = analysis.options.get_value(option_name)
-                if option_value is not None:
-                    option_value['vars'] = final_names
-                analysis.options.set_value(option_name, option_value)
 
                 # delete columns
 
