@@ -961,7 +961,7 @@ export class FocusLoopLifecycle {
 
         const focusPassed = this.focusPass.complete();
 
-        this.restoreDeactivateMode(loop, focusPassed);
+        this.restoreDeactivateMode(loop, focusPassed, options.source);
         this.clearActiveActivationOptions(loop);
         if (options.source === 'mouse' && !focusPassed)
             this.restoreFocusAfterPointerExit(loop, parent, exitTarget);
@@ -1066,9 +1066,14 @@ export class FocusLoopLifecycle {
         }, 0);
     }
 
-    private restoreDeactivateMode(loop: FocusLoop, focusPassed: boolean): void {
+    private restoreDeactivateMode(loop: FocusLoop, focusPassed: boolean, source: IFocusLoopDeactivateOptions['source']): void {
         const closeFocusMode = this.getCloseFocusMode(loop);
         if (closeFocusMode) {
+            // closing because focus moved elsewhere (into a dropdown opened
+            // from the loop, say), the mode is left to where it went: setting
+            // the default mode would take focus back to the default control
+            if (source === 'focus-transfer')
+                return;
             this.modes.set(closeFocusMode);
             // closing to the default mode puts focus back on the default
             // control, which setting the mode only does when the mode changes
