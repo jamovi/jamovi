@@ -231,7 +231,11 @@ h1 {
     margin-bottom: 6px ;
     margin-inline-end: 6px ;
     color: #555555 ;
-    display: inline-block;
+    /* the arrow is centred in the circle: as text in a line, its baseline
+       pushed it 3px low */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     background-color: transparent;
     padding: 0;
 }
@@ -243,7 +247,8 @@ h1 {
 }
 
 .silky-sp-back-button span {
-    line-height: 34px ;
+    display: block;
+    line-height: 1;
 }
 
 .silky-options-title {
