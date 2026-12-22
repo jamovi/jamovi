@@ -325,9 +325,18 @@ class DataSetModel:
         return indices
 
     def get_view_indices(self, data_indices):
-        """the view rows displaying data set rows (omitting those not displayed)"""
+        """the view rows displaying data set rows (omitting those not displayed)
+
+        the (as yet non-existent) rows beyond the end of the data set
+        correspond to the view rows beyond those displayed, and follow
+        """
         self._ensure_view_order()
-        return self._dataset.get_view_indices(data_indices)
+        n_rows = self.row_count
+        n_view = self._dataset.view_row_count
+        data_indices = list(data_indices)
+        view_rows = list(self._dataset.get_view_indices([ index for index in data_indices if index < n_rows ]))
+        view_rows.extend(n_view + index - n_rows for index in data_indices if index >= n_rows)
+        return view_rows
 
     def set_values(self, columns: ColumnRef, row_offset: int, values: CellValueArea):
         self._dataset.set_values(columns, row_offset, values)

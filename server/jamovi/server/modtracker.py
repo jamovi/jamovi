@@ -5,6 +5,7 @@ import math
 import sys
 
 from . import jamovi_pb2 as jcoms
+from .utils import runs
 
 
 class ModTracker:
@@ -133,6 +134,16 @@ class ModTracker:
 
         return inv_event
 
+    @property
+    def cells_in_added_rows(self):
+        """the cells written by the change begin_undo() is undoing, in the
+        rows the change added: (column_start, column_count, row_start,
+        row_count), in visible columns and data set rows. its undo removes
+        these rows rather than restoring the cells, so they aren't in it"""
+        if self._pos <= 0:
+            return [ ]
+        return self._history[self._pos]['cells_in_added_rows']
+
     def end_undo(self, response):
 
         self._suspend_cell_tracking = False
@@ -207,6 +218,7 @@ class ModTracker:
 
         data['undo'] = inv_event
         data['space_used'] = 0
+        data['cells_in_added_rows'] = [ ]
         changes = { }
         for column in self._data:
             if column.is_virtual:
@@ -371,18 +383,23 @@ class ModTracker:
             new_event.incData = True
             v_count = self._data.visible_column_count
             r_count = self._data.row_count
+            if column_start >= v_count:
+                return
+            column_count = min(column_count, v_count - column_start)
+
+            # rows past the end are added by this write, so its undo
+            # removes them rather than writing to them
+            added = runs(index for index in row_indices if index >= r_count)
+            for row_start, row_count in added:
+                event_data['cells_in_added_rows'].append((column_start, column_count, row_start, row_count))
+
             row_indices = [ index for index in row_indices if index < r_count ]
-            if column_start < v_count and len(row_indices) > 0:
+            if len(row_indices) > 0:
                 data_block = new_event.data.add()
                 data_block.rowIndices[:] = row_indices
                 data_block.rowCount = len(row_indices)
-
                 data_block.columnStart = column_start
-                column_end = column_start + column_count - 1
-                if column_end < v_count:
-                    data_block.columnCount = column_count
-                else:
-                    data_block.columnCount = v_count - column_start
+                data_block.columnCount = column_count
                 event_data['space_used'] += self._populate_data(data_block)
 
     def log_rows_appended(self, start, end):
