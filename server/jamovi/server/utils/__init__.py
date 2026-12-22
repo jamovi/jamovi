@@ -29,6 +29,21 @@ def is_int32(value):
         return False
     return True
 
+def runs(indices):
+    """split indices into runs of consecutive ascending values; yields (start, count)"""
+    start = None
+    count = 0
+    for index in indices:
+        if start is not None and index == start + count:
+            count += 1
+        else:
+            if start is not None:
+                yield start, count
+            start = index
+            count = 1
+    if start is not None:
+        yield start, count
+
 def is_url(path):
     return path.startswith('https://') or path.startswith('http://')
 
