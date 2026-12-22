@@ -20,6 +20,7 @@ import { addonsKey } from '../common/addons';
 import Settings from './settings';
 import Instance, { IFileEntry } from './instance';
 import type { IModuleLibrary } from './modulelibrary';
+import type { GivenNames } from './options';
 
 interface IFrameCommsApi {
     frameDocumentReady: (data: any) => void;
@@ -32,7 +33,7 @@ interface IFrameCommsApi {
     action: (data: { type: 'findModule', data?: { ns: string } } | { type: 'removeAddon', data: { ns: string, name: string } }) => void;
 }
 
-class AnalysisResources extends EventEmitter {
+export class AnalysisResources extends EventEmitter {
     frame: HTMLIFrameElement;
     key: string;
     optionsViewReady: boolean;
@@ -42,7 +43,7 @@ class AnalysisResources extends EventEmitter {
     ready: Promise<any>;
     def: string | { error: string, data: any };
     i18nDef: I18nData;
-    options: { [name: string]: string };
+    options: { [name: string]: unknown };
     frameComms: typeof Framesg;
     frameCommsApi: IFrameCommsApi;
     notifyDocumentReady: () => void;
@@ -51,6 +52,9 @@ class AnalysisResources extends EventEmitter {
     uploads: Set<AbortController>;
     // the addons the options were built with, see addonsKey()
     addonsKey: string;
+    // the names the panel was last given, with the columns they were given
+    // for: the panel sees names, and options hold ids (see Options.toPanel())
+    given: GivenNames;
 
     constructor(analysis: Analysis, target: HTMLElement, iframeUrl: string, public instance: Instance, public settings: Settings, public library: IModuleLibrary) {
         super();
@@ -61,6 +65,7 @@ class AnalysisResources extends EventEmitter {
         this.uploads = new Set();
         this.name = analysis.name;
         this.options = null;
+        this.given = new Map();
         this.def = null;
         this.optionsViewReady = false;
 
@@ -123,7 +128,7 @@ class AnalysisResources extends EventEmitter {
             },
 
             onOptionsChanged: data => {
-                this.analysis.setOptions(data.values);
+                this.analysis.setOptions(this._fromPanel(data.values));
 
                 for (let name in data.properties) {
                     let pData = data.properties[name];
@@ -263,15 +268,27 @@ class AnalysisResources extends EventEmitter {
         });  
     }
 
+    // the options, with names for ids (the panel's module UI scripts read
+    // and write names)
+    _toPanel(values: { [name: string]: any }) {
+        this.given = new Map();
+        return this.analysis.options.toPanel(values, this.dataSetModel, this.given, this.analysis.bindsByName);
+    }
+
+    // the options the panel changed, with ids for names
+    _fromPanel(values: { [name: string]: any }) {
+        return this.analysis.options.fromPanel(values, this.dataSetModel, this.given);
+    }
+
     updateData(options: { [name: string]: any }) {
-        this.options = options;
+        this.options = this._toPanel(options);
         if (!this.analysis.missingModule)
             this.frameComms.send("initialiseOptions", { id: this.analysis.id, options: this.options });
     }
 
     updateOptions(values) {
         if ( ! this.analysis.missingModule)
-            this.frameComms.send("updateOptions", values);
+            this.frameComms.send("updateOptions", this._toPanel(values));
     }
 
     updateMissingAddons() {

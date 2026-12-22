@@ -1,10 +1,18 @@
 'use strict';
 
-/** A reference to a column, in an option's value: its name */
-export type Reference = string;
+import { ColumnReference, ReferencedColumns, nameOf, resolve } from './columnreferences';
+
+/**
+ * A reference to a column, in an option's value: its id, or a name that
+ * didn't resolve to a column (see columnreferences.ts)
+ */
+export type Reference = ColumnReference;
 
 /** Applied to each reference in a value by convertReferences() */
-export type ConvertReference = (reference: Reference) => Reference;
+export type ConvertReference = (reference: Reference) => Reference | null;
+
+/** The names the options panel was given, with the references they were given for */
+export type GivenNames = Map<string, Reference>;
 
 /** An option's definition: from an analysis' .a.yaml */
 type Template = { [property: string]: any };
@@ -15,10 +23,15 @@ function isValues(value: unknown): value is Values {
     return value !== null && typeof value === 'object' && ! Array.isArray(value);
 }
 
+function isReference(value: unknown): value is Reference {
+    // (globalThis, as this module has a Number of its own)
+    return typeof value === 'string' || globalThis.Number.isInteger(value);
+}
+
 function convertReference(value: unknown, convert: ConvertReference): unknown {
     // anything else where a reference goes (from a malformed file, say) is
     // left as it is
-    if (typeof value === 'string')
+    if (isReference(value))
         return convert(value);
     return value;
 }
@@ -233,17 +246,12 @@ class Option<T=any> {
         }
     }
 
-    renameColumn(oldName: string, newName: string) {
-        const rename = (reference: Reference) => reference === oldName ? newName : reference;
-        this.setValue(convertReferences(this._template, this.getValue(), rename) as T);
-    }
-
-    renameLevel(variable, oldLabel: string, newLabel: string, getOption) {
+    renameLevel(column: LevelColumn, oldLabel: string, newLabel: string, getOption) {
         if (this._isLeaf)
-            this._onRenameLevel(variable, oldLabel, newLabel, getOption);
+            this._onRenameLevel(column, oldLabel, newLabel, getOption);
         else {
             for (let i = 0; i < this.children.length; i++)
-                this.children[i].renameLevel(variable, oldLabel, newLabel, getOption);
+                this.children[i].renameLevel(column, oldLabel, newLabel, getOption);
         }
     }
 
@@ -262,8 +270,11 @@ class Option<T=any> {
 
     _onClearColumnUse(columnName: string) {  };
 
-    _onRenameLevel(variable, oldLevel, newLevel, getOption) {  };
+    _onRenameLevel(column: LevelColumn, oldLevel, newLevel, getOption) {  };
 }
+
+/** The column whose levels a relabel is of: a Level's column (see Level) */
+export type LevelColumn = { id: number, name: string };
 
 class Integer extends Option<number> {
     constructor(template, value: number) {
@@ -282,21 +293,24 @@ class Level extends Option<string> {
         super(template, value, true);
     }
 
-    override _onRenameLevel(variable, oldLabel: string, newLabel: string, getOption) {
+    override _onRenameLevel(column: LevelColumn, oldLabel: string, newLabel: string, getOption) {
+        // a Level's column is its variable: a binding to a Variable option,
+        // '(dep)', which holds a reference (an id, or a name), or a name the
+        // options panel set (see refLevels in jmv's linreg)
         let linkedVariable = this.getProperty('variable');
         if (linkedVariable) {
-            if (linkedVariable.startsWith('(') && linkedVariable.endsWith(')')) {
+            if (typeof linkedVariable === 'string' && linkedVariable.startsWith('(') && linkedVariable.endsWith(')')) {
                 let binding = linkedVariable.slice(1, -1);
                 linkedVariable = getOption(binding).getValue();
             }
-            if (linkedVariable === variable && this._value === oldLabel)
+            if ((linkedVariable === column.id || linkedVariable === column.name) && this._value === oldLabel)
                 this._value = newLabel;
         }
     }
 }
 
-class Variable extends Option<string> {
-    constructor(template, value: string) {
+class Variable extends Option<Reference> {
+    constructor(template, value: Reference) {
         super(template, value, true);
     }
 
@@ -306,8 +320,8 @@ class Variable extends Option<string> {
     }
 }
 
-class Variables extends Option<string[]> {
-    constructor(template, value: string[]) {
+class Variables extends Option<Reference[]> {
+    constructor(template, value: Reference[]) {
         super(template, value, true);
     }
 
@@ -324,7 +338,7 @@ class Variables extends Option<string[]> {
 }
 
 class Output extends Variable {
-    constructor(template, value: string) {
+    constructor(template, value: any) {
         super(template, value);
     }
 
@@ -337,7 +351,7 @@ class Output extends Variable {
 }
 
 class Outputs extends Variables {
-    constructor(template, value: string[]) {
+    constructor(template, value: Reference[]) {
         super(template, value);
     }
 
@@ -351,8 +365,8 @@ class Outputs extends Variables {
     }
 }
 
-class Terms extends Option<string[][]> {
-    constructor(template, value: string[][]) {
+class Terms extends Option<Reference[][]> {
+    constructor(template, value: Reference[][]) {
         super(template, value, true);
     }
 
@@ -371,8 +385,8 @@ class Terms extends Option<string[][]> {
     }
 }
 
-class Term extends Option<string[]> {
-    constructor(template, value: string[]) {
+class Term extends Option<Reference[]> {
+    constructor(template, value: Reference[]) {
         super(template, value, true);
     }
 
@@ -388,8 +402,8 @@ class Term extends Option<string[]> {
     }
 }
 
-class Pairs extends Option<{i1: string, i2: string}[]> {
-    constructor(template, value: {i1: string, i2: string}[]) {
+class Pairs extends Option<{i1: Reference, i2: Reference}[]> {
+    constructor(template, value: {i1: Reference, i2: Reference}[]) {
         super(template, value, true);
     }
 
@@ -619,22 +633,96 @@ export class Options {
         }
     }
 
-    renameColumn(oldName, newName) {
+    /** a relabel of a level of column, rewritten into the Level options (a
+     * Level holds a label) */
+    renameLevel(column: LevelColumn, oldLabel: string, newLabel: string) {
         for (let name in this._options) {
             let option = this._options[name];
-            option.renameColumn(oldName, newName);
-        }
-    }
-
-    renameLevel(variable, oldLabel, newLabel) {
-        for (let name in this._options) {
-            let option = this._options[name];
-            option.renameLevel(variable, oldLabel, newLabel, this.getOption);
+            option.renameLevel(column, oldLabel, newLabel, (name: string) => this.getOption(name));
         }
     }
 
     getOption(name) {
         return this._options[name];
+    }
+
+    /**
+     * values, with each reference as a name, for the options panel, whose
+     * module UI scripts read and write names. Each name given for a live
+     * column is added to given, with its id (see fromPanel()). Without
+     * bindsByName (the weights), a reference that doesn't resolve is no
+     * variable.
+     */
+    toPanel(values: Values, columns: ReferencedColumns, given: GivenNames, bindsByName = true): Values {
+        const converted: Values = { };
+        for (const name in values) {
+            const option = this._options[name];
+            if (option === undefined) {
+                converted[name] = values[name];
+                continue;
+            }
+            converted[name] = convertReferences(option._template, values[name], (reference) => {
+                const live = resolve(columns, reference, false);
+                if (live === null && ! bindsByName)
+                    return null;
+                const columnName = nameOf(columns, reference);
+                if (live !== null && columnName !== null)
+                    given.set(columnName, live);
+                return columnName;
+            });
+        }
+        return converted;
+    }
+
+    /**
+     * values from the options panel, with each name as a reference. A name
+     * is matched against the names the panel was given, for ids still live
+     * (so a column renamed since keeps its id), then against the columns
+     * (so a reference bound by name becomes the column's id), then against
+     * the names of the dangling ids in the option's value (so a dangling id
+     * stays itself). A name matching none of these stays a name.
+     *
+     * Names given for columns the options no longer refer to are dropped from
+     * given first. The panel has taken the column out since, so if it sends
+     * the name again, it's for whichever column has it now.
+     */
+    fromPanel(values: Values, columns: ReferencedColumns, given: GivenNames): Values {
+        const held = new Set(this.getAssignedColumns());
+        for (const [ name, id ] of given) {
+            if ( ! held.has(id))
+                given.delete(name);
+        }
+
+        const converted: Values = { };
+        for (const name in values) {
+            const option = this._options[name];
+            if (option === undefined) {
+                converted[name] = values[name];
+                continue;
+            }
+
+            const dangling = new Map<string, number>();
+            for (const reference of getReferences(option._template, option.getValue())) {
+                if (typeof reference === 'number' && resolve(columns, reference, false) === null) {
+                    const retired = columns.getRetiredColumnName(reference);
+                    if (retired !== undefined)
+                        dangling.set(retired, reference);
+                }
+            }
+
+            converted[name] = convertReferences(option._template, values[name], (reference) => {
+                if (typeof reference !== 'string')
+                    return reference;
+                const id = given.get(reference);
+                if (typeof id === 'number' && resolve(columns, id, false) !== null)
+                    return id;
+                const column = columns.getColumnByName(reference);
+                if (column !== undefined)
+                    return column.id;
+                return dangling.get(reference) ?? reference;
+            });
+        }
+        return converted;
     }
 
     setProperty(name, property, key, value) {

@@ -304,16 +304,17 @@ export class Analysis {
             this._parent._notifyOptionsChanged(this);
     }
 
-    notifyColumnsRenamed(columnRenames) {
-        for (let i = 0; i < columnRenames.length; i++)
-            this.options.renameColumn(columnRenames[i].oldName, columnRenames[i].newName);
+    /** relabels of levels: { column (its id and name), oldLabel, newLabel } */
+    notifyLevelsRenamed(levelRenames) {
+        for (let i = 0; i < levelRenames.length; i++)
+            this.options.renameLevel(levelRenames[i].column, levelRenames[i].oldLabel, levelRenames[i].newLabel);
         this.revision++;
     }
 
-    notifyLevelsRenamed(levelRenames) {
-        for (let i = 0; i < levelRenames.length; i++)
-            this.options.renameLevel(levelRenames[i].variable, levelRenames[i].oldLabel, levelRenames[i].newLabel);
-        this.revision++;
+    /** whether the analysis binds by name the references that don't resolve
+     * (see columnreferences.ts). the weights' don't */
+    get bindsByName(): boolean {
+        return ! (this.ns === 'jmv' && this.name === 'weights');
     }
 
     clearColumnUse(columnNames) {

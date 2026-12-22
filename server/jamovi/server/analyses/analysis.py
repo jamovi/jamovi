@@ -13,6 +13,8 @@ from jamovi.core import ColumnType
 from jamovi.core import MeasureType
 from jamovi.server import jamovi_pb2 as jcoms
 from jamovi.server.options import ADDONS_SKIPPED
+from jamovi.server.references import Columns
+from jamovi.server.references import Reference
 
 Output = namedtuple('Output', 'name title description measure_type values levels')
 OptionOutputs = namedtuple('OptionOutputs', 'option_name outputs')
@@ -80,6 +82,10 @@ class Analysis:
         # drop_state()); the next run must start from scratch, and an export
         # must wait on it
         self.state_dropped = False
+        # the ids of the files (see OptionFile) an option without a definition
+        # may refer to, should it be defined later, see Analyses.recreate().
+        # those which came with the analysis, if it's from a file
+        self.files_available = frozenset()
         # futures waiting on the analysis to finish running (see save())
         self._run_waiters = [ ]
         self.enabled = enabled
@@ -106,6 +112,10 @@ class Analysis:
 
         self._ops = [ ]
         self._outputs_synced = { }
+
+    # whether the analysis' references bind by name, when they don't resolve
+    # (see references.py). the weights analysis' don't
+    binds_by_name = True
 
     @property
     def has_results(self):
@@ -180,9 +190,14 @@ class Analysis:
         results.results.error.message = message
         self.set_results(results)
 
-    def set_results(self, results, complete=True, *, status=Status.COMPLETE, silent=False):
+    def set_results(self, results, complete=True, *, status=Status.COMPLETE, silent=False, sent=None):
+        # sent: for results from the engine, the options as it was sent them,
+        # and as they were held then (see from_engine())
 
         self._status = status
+
+        if sent is not None:
+            self.from_engine(results.options, *sent)
 
         if results.results.error.message != '':
             use_previous_results = False
@@ -357,8 +372,79 @@ class Analysis:
                 for version in skipped['versions']:
                     versions_pb.options.add().i = version
 
-    def get_using(self, include_addons=True):
-        return self.options.get_using(include_addons)
+    def get_using(self, include_addons=True, columns: Columns | None = None) -> set[int]:
+        """The ids of the columns the analysis uses: those its references
+        resolve to, by id, or bound by name"""
+        if columns is None:
+            columns = Columns.of(self.dataset)
+        using = set()
+        for reference in self.options.get_references(include_addons):
+            column_id = columns.resolve(reference, bind=self.binds_by_name)
+            if column_id is not None:
+                using.add(column_id)
+        return using
+
+    def affected_by(self, changed: set[int], names: set[str], columns: Columns) -> set[Reference]:
+        """What of a change to the data set affects the analysis: the ids of
+        the columns changed that its references hold or resolve to, and the
+        names taken or given up (by columns made, deleted or renamed) that
+        they bind by. columns is the data set after the change. The addons'
+        references are left out, as an addon is only sent the columns its
+        parent uses (see Options.addon_pb())"""
+        bind = self.binds_by_name
+        affected = set()
+        for reference in self.options.get_references(include_addons=False):
+            if isinstance(reference, int) and reference in changed:
+                affected.add(reference)
+            column_id = columns.resolve(reference, bind=bind)
+            if column_id is not None and column_id in changed:
+                affected.add(column_id)
+            if bind:
+                name = columns.goes_by(reference)
+                if name is not None and name in names:
+                    affected.add(name)
+        return affected
+
+    def to_engine(self, columns: Columns) -> tuple[jcoms.AnalysisOptions, jcoms.AnalysisOptions]:
+        """The analysis' own options as the engine is sent them, with names,
+        and as they're held (see from_engine())"""
+        held = self.options.own_pb()
+        sent = jcoms.AnalysisOptions()
+        sent.CopyFrom(held)
+        self.options.convert_pb(columns.name, sent)
+        return sent, held
+
+    def addon_to_engine(self, addon, columns: Columns) -> jcoms.AnalysisOptions:
+        """An addon's options as the engine is sent them, with names. It's
+        only sent the columns the analysis uses: a reference is pruned unless
+        the analysis holds it, or uses the column it resolves to"""
+        references = self.options.get_references(include_addons=False)
+        using = self.get_using(include_addons=False, columns=columns)
+
+        def allowed(reference):
+            return reference in references or columns.resolve(reference) in using
+
+        return self.options.addon_pb(addon.ns, addon.name, allowed, columns.name)
+
+    def changes_to_engine(self, columns: Columns) -> list[str]:
+        """The changes (see affected_by()) as the engine is told them, as
+        names"""
+        names = { columns.name(reference) for reference in self.changes }
+        names.discard(None)
+        return sorted(names)
+
+    def from_engine(self, options, sent, held):
+        """Converts options, those the engine gave back, in place, to
+        references. An option given back as it was sent is as it was held
+        then, and in any other (one the analysis set itself) a name is the
+        column with it, if there is one, and otherwise a name (see
+        Options.from_engine())"""
+        columns = Columns.of(self.dataset)
+        self.options.from_engine(options, sent, held, columns.reference)
+
+    def _name_for_file(self, columns: Columns):
+        # a reference as a file has it (see serialize())
+        return columns.name
 
     def get_producing(self) -> set[str]:
         """The names of the columns this analysis produces: its output
@@ -373,9 +459,7 @@ class Analysis:
                     and (option_name is None or column.output_option_name == option_name)):
                 yield column
 
-    def notify_changes(self, changes, renamed=None):
-        if renamed:
-            self.options.rename_using(renamed)
+    def notify_changes(self, changes):
         if changes:
             self.changes |= set(changes)
         self.complete = False
@@ -394,6 +478,25 @@ class Analysis:
 
         self.set_results(results, silent=True)
         self.state_dropped = analysis.state_dropped
+        self.files_available = analysis.files_available
+
+    def redefine(self, remade):
+        """Takes up the options and addons of remade, this analysis
+        constructed again (see Analyses.recreate()). It's still the same
+        analysis, and its results stay until it's run again"""
+        if self.load_error:
+            # it hasn't been able to run until now. it can, as if opened from
+            # its file now, unless it has code the user is to allow first
+            self.enabled = remade.enabled
+        self.options = remade.options
+        self.addons = remade.addons
+        self.addon_ids = remade.addon_ids
+        self.skipped_addons = remade.skipped_addons
+        self.arbitrary_code = remade.arbitrary_code
+        self.load_error = remade.load_error
+        if self.results is not None:
+            self.results.options.CopyFrom(self.options.as_pb())
+            self.write_addons_pb(self.results)
 
     def add_dependent(self, child):
         self.dependents.append(child)
@@ -420,10 +523,20 @@ class Analysis:
         self.results.options.CopyFrom(self.options.as_pb())
         clone = deepcopy(self.results)
         self.options.keep_file_ids(files, clone.options)
+        # files hold names, so older versions read them
+        self.options.convert_pb(self._name_for_file(Columns.of(self.dataset)), clone.options)
         self.options.write_output_vars(
             lambda option_name: [ column.name for column in self._output_columns(option_name) ],
             clone.options)
         self._change_status_to_complete(clone.results, strip_content)
+        return clone.SerializeToString()
+
+    def results_for_engine(self) -> bytes:
+        """The results, as the engine reads them back as its previous
+        results (see omv.read()), with names, as it compares their options
+        with those it's sent"""
+        clone = deepcopy(self.results)
+        self.options.convert_pb(Columns.of(self.dataset).name, clone.options)
         return clone.SerializeToString()
 
     def _change_status_to_complete(self, pb, strip_content=False):
