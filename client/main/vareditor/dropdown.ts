@@ -53,7 +53,17 @@ class Dropdown extends HTMLElement {
         window.addEventListener('scroll', this._onScroll, true);
         document.addEventListener('mousedown', this._onDocumentMouseDown);
         this.addEventListener('focusout', this._onFocusOut);
+        this.addEventListener('focusin', this._onFocusIn);
     }
+
+    // focus coming back into the editor from its formula (a click on one of
+    // its lists): its loop closed as focus went to the formula, so it's
+    // opened again with the formula to go back to, as it was when shown.
+    // without it, Escape would close the editor and leave focus nowhere
+    private _onFocusIn = () => {
+        if (this._shown && this.$formula !== null && this.loop.state === 'registered')
+            this.loop.activate({ withMouse: interactionManager.lastInputWasMouse(), exitSelector: this.$formula });
+    };
 
     private _onScroll = (event: Event) => {
         if (this._shown && !this._waiting && this.$content?.isScrollTarget(event.target) === false) {
