@@ -362,7 +362,10 @@ class OptionsPanel {
 
         this._currentResources = null;
 
-        window.addEventListener('resize', () => { this.resizeHandler(); });
+        // the frame's height is set to fill the panel, so it's redone whenever
+        // the panel's size changes, not only when the window's does (the
+        // split panel can settle after the window's resize event)
+        new ResizeObserver(() => { this.resizeHandler(); }).observe(el);
         el.addEventListener('resized', () => { this.resizeHandler(); });
 
         model.analyses().on('analysisHeadingChanged', this._analysisNameChanged, this);
