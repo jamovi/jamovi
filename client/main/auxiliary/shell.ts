@@ -191,6 +191,8 @@ export default class AuxShell {
 
     applyWidth() {
         this.splitPanel.style.setProperty('--aux-panel-width', `${ this.width }px`);
+        // pinned, the panel can give way to the options down to this
+        this.splitPanel.style.setProperty('--aux-panel-min-width', `${ this.minWidth }px`);
         this.panel.setWidthRange(this.width, this.minWidth, this.getMaxWidth());
     }
 
@@ -200,6 +202,14 @@ export default class AuxShell {
 
     clampWidth(width: number) {
         return Math.max(this.minWidth, Math.min(this.getMaxWidth(), width));
+    }
+
+    // pinned, it may have given way to the options, so it's shown narrower
+    // than the width it was given
+    getShownWidth(): number {
+        if (this.presentation !== 'docked')
+            return this.width;
+        return Math.round(parseFloat(getComputedStyle(this.panel.element).width)) || this.width;
     }
 
     getExitTarget(): HTMLElement | null {
@@ -414,7 +424,8 @@ export default class AuxShell {
 
         this.resizePointerId = event.pointerId;
         this.resizeStartX = event.clientX;
-        this.resizeStartWidth = this.width;
+        // the drag starts from the width it's shown at
+        this.resizeStartWidth = this.getShownWidth();
         this.panel.resizeHandle.setPointerCapture(event.pointerId);
         event.preventDefault();
     }
@@ -449,11 +460,15 @@ export default class AuxShell {
         const growKey = onRight ? 'ArrowLeft' : 'ArrowRight';
         const shrinkKey = onRight ? 'ArrowRight' : 'ArrowLeft';
 
+        // it shrinks from the width it's shown at, as a drag does, so one
+        // that's given way to the options shrinks with the first press. it
+        // grows from the width it was given: it can't be shown wider while
+        // the options need the space, but it is once they close
         let width: number;
         if (event.code === growKey)
             width = this.width + step;
         else if (event.code === shrinkKey)
-            width = this.width - step;
+            width = this.getShownWidth() - step;
         else if (event.code === 'Home')
             width = this.minWidth;
         else if (event.code === 'End')

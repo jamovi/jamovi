@@ -258,6 +258,10 @@ body.windows.electron #header-buttons {
     display: grid;
     grid-template-rows: minmax(0px, min-content) 1fr;
     grid-template-columns: 599px auto 0px auto 1fr;
+    /* its overflow is visible (for the aux toolbar and panel), which would
+       otherwise let its content set its minimum height in #main's grid, so
+       it lagged behind the window as the window got shorter */
+    min-height: 0;
 }
 
 #main-options {
