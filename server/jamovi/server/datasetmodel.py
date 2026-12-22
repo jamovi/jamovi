@@ -968,13 +968,17 @@ class DataSetModel:
 
     @property
     def weights_name(self):
+        # the weights column's name, or None if there are no weights. with the
+        # weights column deleted, the data is unweighted until it's back (by
+        # an undo, say), with its id
         weights_id = self.weights
         if weights_id == 0:
             return None
         try:
-            return self.get_column_by_id(weights_id).name
+            column = self.get_column_by_id(weights_id)
         except KeyError:
             return None
+        return column.name
 
     def set_weights_by_name(self, name):
         if name is None:

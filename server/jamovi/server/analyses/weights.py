@@ -5,6 +5,7 @@ from jamovi.server.jamovi_pb2 import AnalysisStatus
 from jamovi.server.jamovi_pb2 import ResultsGroup
 
 from jamovi.server.options import Options
+from jamovi.server.references import Columns
 
 from jamovi.server.i18n import _
 from jamovi.server.utils.event import Event
@@ -16,8 +17,16 @@ ANALYSIS_COMPLETE = AnalysisStatus.Value('ANALYSIS_COMPLETE')
 
 
 class Weights(Analysis):
+    # the weights: its option holds the id of the weights column. it doesn't
+    # bind by name, so while the column is deleted the data is unweighted, a
+    # new column with its name doesn't weight it, and undoing the delete
+    # weights it again. the data set holds the weights by id too
+    # (DataSetModel.weights), and is told of them only when the user sets the
+    # option (see Instance._on_weights_changed())
 
     _results: AnalysisResponse
+
+    binds_by_name = False
 
     def __init__(self, project, id, name, ns, options, parent, enabled, **kwargs):
 
@@ -44,8 +53,8 @@ class Weights(Analysis):
         self._removed = False
         self._update(just_created=True)
 
-    def set_weights(self, weights_name: str, *, silent=False):
-        self.options.set_value('weights', weights_name)
+    def set_weights(self, weights_id: int | None, *, silent=False):
+        self.options.set_value('weights', weights_id)
         if not silent:
             self._update()
 
@@ -57,10 +66,25 @@ class Weights(Analysis):
         # do nothing
         pass
 
-    def notify_changes(self, changes, renamed=None):
-        if renamed:
-            self.options.rename_using(renamed)
+    def notify_changes(self, changes):
+        # its column renamed, deleted or back: the notice follows
+        if changes:
             self._update(just_created=True)
+
+    def _name_for_file(self, columns: Columns):
+        # a dangling reference is no variable, as a file's data set has no
+        # weights then (and a name would bind when the file is next opened)
+        return lambda reference: columns.name(reference) if columns.resolve(reference, bind=False) is not None else None
+
+    def _weights_name(self) -> str | None:
+        # the weights column's name, or None while it's missing
+        reference = self.options.get_value('weights')
+        if reference is None:
+            return None
+        columns = Columns.of(self.dataset)
+        if columns.resolve(reference, bind=False) is None:
+            return None
+        return columns.name(reference)
 
     def set_options(self, options, changes, revision, enabled=None, remove_addons=()):
         self.options.set(options)
@@ -77,9 +101,11 @@ class Weights(Analysis):
         if self._removed:
             weights = None
         else:
-            weights = self.options.get_value('weights')
-            if weights:
-                bolded = f'<strong>{ html.escape(weights) }</strong>'
+            reference = self.options.get_value('weights')
+            weights = reference if isinstance(reference, int) else None
+            name = self._weights_name()
+            if name is not None:
+                bolded = f'<strong>{ html.escape(name) }</strong>'
                 content = _('The data is weighted by the variable {}.').format(bolded)
             else:
                 content = _('Data is unweighted')
