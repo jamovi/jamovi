@@ -191,6 +191,8 @@ export default class AuxShell {
 
     applyWidth() {
         this.splitPanel.style.setProperty('--aux-panel-width', `${ this.width }px`);
+        // pinned, the panel can give way to the options down to this
+        this.splitPanel.style.setProperty('--aux-panel-min-width', `${ this.minWidth }px`);
         this.panel.setWidthRange(this.width, this.minWidth, this.getMaxWidth());
     }
 
@@ -414,7 +416,11 @@ export default class AuxShell {
 
         this.resizePointerId = event.pointerId;
         this.resizeStartX = event.clientX;
-        this.resizeStartWidth = this.width;
+        // pinned, it may have given way to the options, so the drag starts
+        // from the width it's shown at, not the width it was given
+        this.resizeStartWidth = this.presentation === 'docked'
+            ? Math.round(parseFloat(getComputedStyle(this.panel.element).width)) || this.width
+            : this.width;
         this.panel.resizeHandle.setPointerCapture(event.pointerId);
         event.preventDefault();
     }

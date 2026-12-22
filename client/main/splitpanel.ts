@@ -1,7 +1,7 @@
 'use strict';
 
 import { EventDistributor } from '../common/eventmap';
-import SplitPanelSection from './splitpanelsection';
+import SplitPanelSection, { SplitPanelSectionSepWidth } from './splitpanelsection';
 import type { SplitPanelPlacement, SplitPanelRole, SplitPanelSectionInit } from './splitpanelsection';
 
 const OPTIONS_SECTION_INDEX = 1;
@@ -28,10 +28,7 @@ type LayoutSnapshot = {
     widthTokens: (number | string | null)[];
 };
 type LayoutState = {
-    dataWidthPx: number | null;
-    optionsWidthPx: number | null;
     resultsWidth: string | null;
-    otherWidthPx: number | null;
 };
 
 export class SplitPanel extends EventDistributor {
@@ -40,6 +37,12 @@ export class SplitPanel extends EventDistributor {
     _collapsedEdgePanel: CollapsedEdgePanel = null;
     mode: SplitMode = 'mixed';
     _optionsVisible: boolean = false;
+    // the options panel's width when open (with its border), measured each
+    // time it opens; this until it first has
+    _optionsWidthPx: number = 589;
+    // the width of the data's side (the data, and the options' columns, closed)
+    // as the options opened in mixed mode: it comes back to it as they close
+    _dataSideBeforeOptions: number | null = null;
     _allowDocking: { left: boolean, right: boolean, both: boolean } = { left: false, right: false, both: false };
     _transition: Promise<void>;
     _initialWidthsSaved: boolean = false;
@@ -69,11 +72,25 @@ export class SplitPanel extends EventDistributor {
 
         this._transition = Promise.resolve();
         this._layoutState = {
-            dataWidthPx: null,
-            optionsWidthPx: null,
             resultsWidth: null,
-            otherWidthPx: null,
         };
+
+        // the window's resize changes the space available to the grid too.
+        // with the options open the results' width is held, as the options
+        // open into the data's side: so the results take the change, moving
+        // their held width with it, and the data's side stays as it is
+        let lastWidth: number | null = null;
+        new ResizeObserver((entries) => {
+            const width = entries[entries.length - 1].contentRect.width;
+            const pinned = this._layoutState.resultsWidth;
+            if (lastWidth !== null && width !== lastWidth && pinned !== null && this.optionsChanging === null) {
+                const held = Math.max(MIN_PANEL_WIDTH_PX, parseFloat(pinned) + width - lastWidth);
+                this._layoutState.resultsWidth = `${ held }px`;
+                if (this.resetState())
+                    this.normalise();
+            }
+            lastWidth = width;
+        }).observe(this);
     }
 
     getDataSection() {
@@ -327,6 +344,8 @@ export class SplitPanel extends EventDistributor {
             return;
 
         this._optionsVisible = value;
+        this.updateReservedWidth();
+        this.dispatchEvent(new CustomEvent('options-visibility-changed'));
 
         this._transition = this._transition.then(() => {
             return new Promise(async (resolve) => {
@@ -344,8 +363,17 @@ export class SplitPanel extends EventDistributor {
                 if (value) {
                     let columnTemplates = this.getColumnTemplates();
                     this._layoutState.resultsWidth = this.getResultsPanelWidth(columnTemplates);
-                    this._layoutState.otherWidthPx = this.getOptionsAndDataWidthPx(columnTemplates);
+                    this._dataSideBeforeOptions = this.mode === 'mixed' ? this.getOptionsAndDataWidthPx(columnTemplates) : null;
                     this.allowDocking('left');
+                }
+                else if (this.mode === 'mixed' && this._dataSideBeforeOptions !== null) {
+                    // the data comes back to its width: the results are held
+                    // at what's left of the space the data's side has now
+                    let columnTemplates = this.getColumnTemplates();
+                    let results = this.getSectionWidthValue(this.getResultsSection(), columnTemplates);
+                    let dataSide = this.getOptionsAndDataWidthPx(columnTemplates);
+                    let held = Math.max(MIN_PANEL_WIDTH_PX, results + dataSide - this._dataSideBeforeOptions);
+                    this._layoutState.resultsWidth = `${ held }px`;
                 }
 
                 if (this.resetState())
@@ -356,11 +384,15 @@ export class SplitPanel extends EventDistributor {
                 this.onTransitioning();
 
                 optionsSection.addEventListener('transitionend', async () => {
+                    if (value === true && optionsSection.offsetWidth > 0) {
+                        this._optionsWidthPx = optionsSection.offsetWidth;
+                        this.updateReservedWidth();
+                    }
                     await this.checkDockConditions(false);
                     if (value === false) {
                         this.suspendDocking('left');
                         this._layoutState.resultsWidth = null;
-                        this._layoutState.otherWidthPx = null;
+                        this._dataSideBeforeOptions = null;
                     }
                     this.optionsChanging = null;
                     if (this.resetState())
@@ -442,6 +474,39 @@ export class SplitPanel extends EventDistributor {
         }
     }
 
+    // the width the panels need while the options are open: the options, the
+    // results' minimum, and the splitters either side of the options. what
+    // else takes the split panel's width (the pinned aux panel) gives way
+    // to it, down to its own minimum
+    updateReservedWidth() {
+        let reserved = 0;
+        if (this._optionsVisible)
+            reserved = this._optionsWidthPx + MIN_PANEL_WIDTH_PX + 2 * SplitPanelSectionSepWidth;
+        this.style.setProperty('--split-reserved-width', `${ reserved }px`);
+    }
+
+    // back to mixed mode from results mode as the options close (call it before
+    // they do): the results are held at their width, as the options' own
+    // transitions hold them, so the data takes the space the options leave,
+    // rather than sliding in from the results' side
+    restoreMixedAsOptionsClose() {
+        if (this.mode !== 'results')
+            return;
+
+        let results = this.getResultsSection();
+        this._layoutState.resultsWidth = `${ this.readPanelWidthsPx()[results.listIndex] }px`;
+        this._dataSideBeforeOptions = null;
+
+        this.mode = 'mixed';
+        this.clearCollapsedModeState();
+        let data = this.getDataSection();
+        data.style.width = '';
+        data.style.opacity = '';
+        this.suspendDocking('right', true);
+
+        this.dispatchEvent(new CustomEvent('mode-changed'));
+    }
+
     onContainerSpaceChanged() {
         // Some transitions, such as the docked aux panel changing the split
         // panel's padding, alter the space available to the grid without
@@ -450,9 +515,6 @@ export class SplitPanel extends EventDistributor {
         // results panel can expand or shrink with the container again.
         if (this._layoutState.resultsWidth !== null) {
             this._layoutState.resultsWidth = null;
-            this._layoutState.otherWidthPx = null;
-            this._layoutState.dataWidthPx = null;
-            this._layoutState.optionsWidthPx = null;
 
             if (this.resetState())
                 this.normalise();
@@ -536,8 +598,7 @@ export class SplitPanel extends EventDistributor {
                     }
 
                     this._layoutState.resultsWidth = null;
-                    this._layoutState.dataWidthPx = null;
-                    this._layoutState.optionsWidthPx = null;
+                    this._dataSideBeforeOptions = null;
 
                     let xpos = event.pageX;
                     let ypos = event.pageY;
@@ -582,15 +643,6 @@ export class SplitPanel extends EventDistributor {
                     currentSection.lastWidth -= 2;
                 this.syncPanelState(currentSection);
             });
-
-            if (this._layoutState.resultsWidth) {
-                let columnTemplates = this.getColumnTemplates();
-                let newOtherWidth = this.getOptionsAndDataWidthPx(columnTemplates);
-                this._layoutState.resultsWidth = `${ this.getSectionWidthValue(this.getResultsSection(), columnTemplates) + (newOtherWidth  - this._layoutState.otherWidthPx) }px`;
-                this._layoutState.dataWidthPx = widths[this.getDataSection().listIndex] ?? null;
-                this._layoutState.optionsWidthPx = widths[this.getOptionsSection().listIndex] ?? null;
-                this._layoutState.otherWidthPx = newOtherWidth;
-            }
         }
     }
 
@@ -716,7 +768,8 @@ export class SplitPanel extends EventDistributor {
         this.getDataSection().fixed = false;
 
         let $resultsPanel = this.getResultsSection();
-        $resultsPanel.style.width = `${this.getResultsPanelWidth(columnTemplates)}px`;
+        // the computed template's already in px (i.e. '196px')
+        $resultsPanel.style.width = this.getResultsPanelWidth(columnTemplates);
 
         this._applyColumnTemplates(columnTemplates, true);
 

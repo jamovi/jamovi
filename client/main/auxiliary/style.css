@@ -16,8 +16,18 @@ body.aux-toolbar-reordering.aux-toolbar-no-drop * {
     --aux-inline-sign: 1;
     --aux-toolbar-width: 56px;
     --aux-panel-width: 320px;
+    --aux-panel-min-width: 240px;
     --aux-toolbar-gap: 8px;
-    --aux-space-width: calc(var(--aux-toolbar-width) + var(--aux-panel-width));
+    /* pinned, the panel is the width it was given, unless that would take
+       the space the split panel's own panels need (--split-reserved-width,
+       set by the split panel: the options and the results' minimum, while
+       the options are open): then it gives way, down to its minimum. 100%
+       is the split panel's width, in the padding (its containing block's
+       width) and the panel (its padding box), so this follows the window
+       without the padding's transition */
+    --split-reserved-width: 0px;
+    --aux-docked-width: min(var(--aux-panel-width), max(var(--aux-panel-min-width), 100% - var(--aux-toolbar-width) - var(--split-reserved-width)));
+    --aux-space-width: calc(var(--aux-toolbar-width) + var(--aux-docked-width));
     padding-inline-end: var(--aux-toolbar-width);
     transition: padding-inline-start 0.2s ease, padding-inline-end 0.2s ease;
 }
@@ -303,6 +313,7 @@ body[dir='rtl'] #main-view {
 }
 
 #main-view[data-aux-presentation='docked'] #aux-panel {
+    width: var(--aux-docked-width);
     box-shadow: none;
 }
 
