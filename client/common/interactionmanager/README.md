@@ -722,6 +722,11 @@ submenu leaves the submenu, not the whole menu.
 closeFocusMode: 'default' puts focus back on the default focus control
 (interactionManager.setDefaultFocusControl()) when the loop closes without
 passing focus to an exit selector, even if the mode was already default.
+A loop closed by focus moving elsewhere (a focus-transfer deactivation, as
+when focus goes into a dropdown opened from the loop) doesn't apply its
+closeFocusMode: the mode is set for where focus went, as for any focus
+change, and setting the default mode would take focus straight back to the
+default control.
 
 
 Loop parts
