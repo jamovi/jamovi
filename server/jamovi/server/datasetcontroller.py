@@ -18,6 +18,7 @@ import logging
 from itertools import islice
 
 from .utils import is_int32
+from .utils import runs
 from .utils import describe_datasetrr
 from .i18n import _
 
@@ -26,22 +27,6 @@ EURO_REGEX = re.compile(r'^\d+,\d+$')
 
 
 log = logging.getLogger(__name__)
-
-
-def _runs(indices):
-    """split indices into runs of consecutive ascending values; yields (start, count)"""
-    start = None
-    count = 0
-    for index in indices:
-        if start is not None and index == start + count:
-            count += 1
-        else:
-            if start is not None:
-                yield start, count
-            start = index
-            count = 1
-    if start is not None:
-        yield start, count
 
 
 class ForbiddenOp(PermissionError):
@@ -112,9 +97,12 @@ class DataSetController:
             async with self._data.attach():
                 log.debug('Undo')
                 undo_request = self._mod_tracker.begin_undo()
+                # the rows its change added are the rows it removes
+                removed_cells = self._mod_tracker.cells_in_added_rows
                 response.op = undo_request.op
                 self._clone_cell_selections(undo_request, response)
-                self._on_dataset_set(undo_request, response, replay=True)
+                self._on_dataset_set(undo_request, response, replay=True,
+                                     cells_in_removed_rows=removed_cells)
                 self._mod_tracker.end_undo(response)
                 log.debug('Undo complete')
         elif request.op == jcoms.GetSet.Value('REDO'):
@@ -163,9 +151,12 @@ class DataSetController:
                 _('This session is limited to {} rows').format(
                     self._perms.dataset.maxRows))
 
-    def _on_dataset_set(self, request, response, replay=False):
+    def _on_dataset_set(self, request, response, replay=False, cells_in_removed_rows=()):
         # replay: an undo or redo. rows in these are data set rows, so
         # row operations are permitted regardless of the view order
+        # cells_in_removed_rows: an undo's cells in the rows it removes, as
+        # (column_start, column_count, row_start, row_count). they're cleared
+        # with their rows, so they're changed cells too
 
         # we have to perform checks before we start making changes, as
         # we don't want to abort part way through, leaving things in an
@@ -230,8 +221,9 @@ class DataSetController:
         if self._data.refresh_view_order():
             response.viewOrderChanged = True
 
-        if changes['cell_blocks']:
-            self._populate_changed_cells(request, response, changes['cell_blocks'])
+        cell_blocks = self._with_cells(changes['cell_blocks'], cells_in_removed_rows)
+        if cell_blocks:
+            self._populate_changed_cells(request, response, cell_blocks)
 
         self.populate_schema_info(request, response)
         # constuct response column schemas
@@ -1427,7 +1419,7 @@ class DataSetController:
                     else:
                         raise RuntimeError('Should not get here')
 
-            for run_start, run_count in _runs(indices_map):
+            for run_start, run_count in runs(indices_map):
                 self._mod_tracker.set_cells_as_edited(column, run_start, run_start + run_count - 1)
 
             cols_changed.add(column)
@@ -1484,6 +1476,29 @@ class DataSetController:
 
         changes['cell_blocks'] = data
 
+    @staticmethod
+    def _with_cells(blocks, cells):
+        """blocks of cells written, with more changed cells, as runs of rows
+        (column_start, column_count, row_start, row_count). a run goes in the
+        block of the same columns, if there's one, to be reported with it"""
+        blocks = list(blocks)
+        for column_start, column_count, row_start, row_count in cells:
+            row_indices = list(range(row_start, row_start + row_count))
+            for i, block in enumerate(blocks):
+                if block['column_start'] == column_start and block['column_count'] == column_count:
+                    row_indices = block['row_indices'] + row_indices
+                    blocks[i] = { **block, 'row_indices': row_indices, 'in_view_rows': False }
+                    break
+            else:
+                blocks.append({
+                    'column_start': column_start,
+                    'column_count': column_count,
+                    'row_indices': row_indices,
+                    'in_view_rows': False,
+                    'clear': True,
+                })
+        return blocks
+
     def _populate_changed_cells(self, request, response, data):
         # the response describes the changed cells in view rows
         del response.data[:]
@@ -1495,7 +1510,7 @@ class DataSetController:
                 view_runs = [ (block['row_start'], block['row_count']) ]
             else:
                 view_rows = sorted(set(self._data.get_view_indices(block['row_indices'])))
-                view_runs = _runs(view_rows)
+                view_runs = runs(view_rows)
             for row_start, row_count in view_runs:
                 n_block = response.data.add()
                 n_block.rowStart = row_start
