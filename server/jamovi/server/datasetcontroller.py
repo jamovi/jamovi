@@ -1827,10 +1827,23 @@ class DataSetController:
         for transform in self._data.transforms:
             transform_schema = schema.transforms.add()
             self._populate_transform_schema(transform, transform_schema)
+        # all of them, for a client connecting, and nothing left to send
+        # with the next change
+        self._data.take_newly_retired()
+        self._populate_retired_columns(schema, self._data.retired_columns)
 
     def populate_schema_info(self, request, response):
         response.incSchema = True
         self._populate_schema_counts(response.schema)
+        self._populate_retired_columns(response.schema, self._data.take_newly_retired())
+
+    def _populate_retired_columns(self, schema, retired: dict[int, str]):
+        """the names of columns gone, so a client can name references to
+        them (see DataSetModel.retired_columns)"""
+        for id, name in retired.items():
+            column_pb = schema.retiredColumns.add()
+            column_pb.id = id
+            column_pb.name = name
 
     def _populate_schema_counts(self, schema):
         schema.rowCount = self._data.row_count

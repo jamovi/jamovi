@@ -100,6 +100,7 @@ class DataSetModel:
         # whatever holds one can't come to mean another column. a column that
         # comes back (by an undo, say) comes back with its own
         self._retired_columns = { }  # see retired_columns
+        self._newly_retired = [ ]  # see take_newly_retired()
         self._output_column_ids = { }  # see keep_output_column_id()
         self._filters_visible = True
         self._sort_keys = [ ]
@@ -173,6 +174,14 @@ class DataSetModel:
         if any(column.id == id for column in self):
             return 0
         return id
+
+    def take_newly_retired(self) -> dict[int, str]:
+        """The columns retired since this was last called which are still
+        retired, with their names, by id (see retired_columns): for clients,
+        with the change that retired them"""
+        newly = { id: self._retired_columns[id] for id in self._newly_retired if id in self._retired_columns }
+        self._newly_retired.clear()
+        return newly
 
     @property
     def name(self) -> str:
@@ -651,6 +660,7 @@ class DataSetModel:
     def delete_columns(self, start, end):
         for column in self._columns[start:end + 1]:
             self._retired_columns[column.id] = column.name
+            self._newly_retired.append(column.id)
         self._dataset.delete_columns(start, end)
         del self._columns[start:end + 1]
 

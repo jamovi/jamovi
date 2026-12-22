@@ -683,6 +683,11 @@ message DataSetSchema {
 
     repeated TransformSchema transforms = 10;
     repeated RowRange removedRowRanges = 11;
+
+    // the columns gone in this session, which analyses may still refer to,
+    // with only their id and name set. a response has those its change
+    // retired; the info has all of them
+    repeated ColumnSchema retiredColumns = 19;
 }
 
 enum GetSet {
