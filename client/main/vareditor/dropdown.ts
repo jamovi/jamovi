@@ -54,7 +54,17 @@ class Dropdown extends HTMLElement {
         document.addEventListener('mousedown', this._onDocumentMouseDown);
         this.addEventListener('focusout', this._onFocusOut);
         this.addEventListener('focusin', this._onFocusIn);
+        this.addEventListener('keydown', this._onKeyDown);
     }
+
+    // Escape in the editor's lists closes it (its loop's exit key, taken on
+    // capture): that's all the key does, as it is with focus in the formula
+    // (_onFormulaKeyDown). Going on up, it would reach what the formula is in,
+    // which can take it as reverting the edits (a transform's formulas)
+    private _onKeyDown = (event: KeyboardEvent) => {
+        if (event.key === 'Escape' && !this._shown)
+            event.stopPropagation();
+    };
 
     // focus coming back into the editor from its formula (a click on one of
     // its lists): its loop closed as focus went to the formula, so it's
@@ -62,7 +72,27 @@ class Dropdown extends HTMLElement {
     // without it, Escape would close the editor and leave focus nowhere
     private _onFocusIn = () => {
         if (this._shown && this.$formula !== null && this.loop.state === 'registered')
-            this.loop.activate({ withMouse: interactionManager.lastInputWasMouse(), exitSelector: this.$formula });
+            this.loop.activate({ withMouse: interactionManager.lastInputWasMouse(), exitSelector: this._exitTarget() ?? undefined });
+    };
+
+    // where focus goes back to as the editor closes: the formula, or where
+    // it's shown for a grid of them (a transform's), which can't take focus,
+    // the one of them last in focus, or else the first
+    private _exitTarget(): HTMLElement | null {
+        const $formula = this.$formula;
+        if ($formula === null)
+            return null;
+        if ($formula.isContentEditable || $formula.matches('input, textarea, [tabindex]'))
+            return $formula;
+        if (this._formulaFocus !== null && $formula.contains(this._formulaFocus))
+            return this._formulaFocus;
+        return $formula.querySelector<HTMLElement>('[contenteditable="true"], input, textarea') ?? $formula;
+    }
+
+    private _formulaFocus: HTMLElement | null = null;
+
+    private _onFormulaFocusIn = (event: FocusEvent) => {
+        this._formulaFocus = event.target as HTMLElement;
     };
 
     private _onScroll = (event: Event) => {
@@ -165,7 +195,7 @@ class Dropdown extends HTMLElement {
             // fires (e.g. a quick open-then-pick) - activating a closed loop
             // would trap focus in a hidden container.
             if (this._shown && this.$formula === formulaEl)
-                this.loop.activate({ withMouse: false, exitSelector: formulaEl });
+                this.loop.activate({ withMouse: false, exitSelector: this._exitTarget() ?? undefined });
         }, 200);
 
         if (this._shown && formulaEl === this.$formula) {
@@ -179,14 +209,17 @@ class Dropdown extends HTMLElement {
             this.$formula.setAttribute('aria-expanded', 'false');
             this.$formula.removeEventListener('focusout', this._onFocusOut);
             this.$formula.removeEventListener('keydown', this._onFormulaKeyDown);
+            this.$formula.removeEventListener('focusin', this._onFormulaFocusIn);
         }
 
         this.$formula = formulaEl;
+        this._formulaFocus = formulaEl?.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
 
         if (this.$formula) {
             this.$formula.setAttribute('aria-expanded', 'true');
             this.$formula.addEventListener('focusout', this._onFocusOut);
             this.$formula.addEventListener('keydown', this._onFormulaKeyDown);
+            this.$formula.addEventListener('focusin', this._onFormulaFocusIn);
         }
 
         if (!wait) {
@@ -205,6 +238,8 @@ class Dropdown extends HTMLElement {
             self.$formula?.dispatchEvent(new CustomEvent('editor:closing'));
             self.$formula?.setAttribute('aria-expanded', 'false');
             self.$formula?.removeEventListener('keydown', self._onFormulaKeyDown);
+            self.$formula?.removeEventListener('focusin', self._onFormulaFocusIn);
+            self._formulaFocus = null;
 
             self.$formula = null;
             self._shown = false;
@@ -247,7 +282,7 @@ class Dropdown extends HTMLElement {
     }
 
     public enter() {
-        this.loop.activate({ withMouse: false, exitSelector: this.$formula! });
+        this.loop.activate({ withMouse: false, exitSelector: this._exitTarget() ?? undefined });
     }
 
     public hasFocus(relatedTarget: Element | null = document.activeElement): boolean {
