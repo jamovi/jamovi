@@ -1,6 +1,7 @@
 'use strict';
 
 import interactionManager, { type FocusLoop } from '../../common/interactionmanager';
+import type { IFocusLoopDeactivateEvent } from '../../common/interactionmanager/focustype';
 
 export interface DropdownContent extends HTMLElement {
     isScrollTarget: (target: EventTarget | null) => boolean;
@@ -40,7 +41,11 @@ class Dropdown extends HTMLElement {
             hoverFocus: false,
             exitKeys: ['Escape']
         });
-        this.loop.on('deactivate', () => {
+        this.loop.on('deactivate', (event: IFocusLoopDeactivateEvent) => {
+            // focus moving into the formula it edits closes the loop, but
+            // the editor stays open, so several edits can be made with it
+            if (event.reason === 'focus-transfer' && this._inFormula(document.activeElement))
+                return;
             this.hide({ data: { dropdown: this, check: false } });
         });
 
@@ -68,10 +73,23 @@ class Dropdown extends HTMLElement {
     };
 
     private _onFocusOut = (event: FocusEvent) => {
-        if (!this.contains(event.relatedTarget as Node) && event.relatedTarget !== this.$formula) {
+        if (!this.contains(event.relatedTarget as Node) && !this._inFormula(event.relatedTarget)) {
             this.hide({ data: { dropdown: this, check: false } });
         }
     };
+
+    // with focus in the formula, the loop isn't active to take Escape
+    private _onFormulaKeyDown = (event: KeyboardEvent) => {
+        if (event.key === 'Escape' && this._shown) {
+            this.hide({ data: { dropdown: this, check: false } });
+            event.stopPropagation();
+        }
+    };
+
+    // the formula, or in a transform, the grid of formulas the editor's for
+    private _inFormula(node: EventTarget | null): boolean {
+        return !!this.$formula && node instanceof Node && this.$formula.contains(node);
+    }
 
     private _elementContainsPoint(element: HTMLElement, event: MouseEvent): boolean {
         const rect = element.getBoundingClientRect();
@@ -150,6 +168,7 @@ class Dropdown extends HTMLElement {
         if (this.$formula) {
             this.$formula.setAttribute('aria-expanded', 'false');
             this.$formula.removeEventListener('focusout', this._onFocusOut);
+            this.$formula.removeEventListener('keydown', this._onFormulaKeyDown);
         }
 
         this.$formula = formulaEl;
@@ -157,6 +176,7 @@ class Dropdown extends HTMLElement {
         if (this.$formula) {
             this.$formula.setAttribute('aria-expanded', 'true');
             this.$formula.addEventListener('focusout', this._onFocusOut);
+            this.$formula.addEventListener('keydown', this._onFormulaKeyDown);
         }
 
         if (!wait) {
@@ -174,6 +194,7 @@ class Dropdown extends HTMLElement {
             self.$content?.removeEventListener('hide-dropdown', this._boundHide!);
             self.$formula?.dispatchEvent(new CustomEvent('editor:closing'));
             self.$formula?.setAttribute('aria-expanded', 'false');
+            self.$formula?.removeEventListener('keydown', self._onFormulaKeyDown);
 
             self.$formula = null;
             self._shown = false;
