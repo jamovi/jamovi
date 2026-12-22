@@ -79,7 +79,7 @@ def read(project, path, prog_cb, settings, *, is_temp=False, title=None, ext=Non
             # single-table formats (i.e. .sav) can specify a weights
             # variable, which is represented in jamovi by a weights analysis
             weights_analysis = project.analyses.create(id=0, name='weights', ns='jmv')
-            weights_analysis.set_weights(dataset.weights_name)
+            weights_analysis.set_weights(dataset.weights)
 
     for dataset in project.datasets:
         fix_column_names(dataset)

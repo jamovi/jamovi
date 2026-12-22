@@ -18,6 +18,7 @@ from .datasetmodel import DataSetModel
 from .datasetcontroller import DataSetController
 from .datasetcontroller import ForbiddenOp
 from .project import Project
+from .references import Columns
 from . import formatio
 from .permissions import Permissions
 from .sessionfiles import SessionFiles
@@ -386,31 +387,33 @@ class Instance:
             log.exception(e)
             self._coms.send_error(_('Could not perform operation'), str(e), self._instance_id, request)
 
-    def update_analyses(self, dataset, changed=set(), renamed=set(), rows_added_removed=False, filters_changed=False, weights_changed=False, outputs=set(), circular=set()):
+    def update_analyses(self, dataset, changed=frozenset(), names=frozenset(), rows_added_removed=False, filters_changed=False, weights_changed=False, outputs=frozenset(), circular=frozenset()):
         """Notify the analyses bound to a data set that it has changed.
-        outputs is those of changed that an analysis has output, and circular
-        the ids of the analyses not to run again because of these (see
+        changed is the ids of the columns changed (renamed, deleted and made
+        included), and names the names taken or given up: the old and new
+        names of the columns renamed, and the names of those made and
+        deleted. An analysis reruns if a column it refers to changed, or a
+        name one of its references binds by was taken or given up (see
+        Analysis.affected_by()). A rename changes no options.
+        outputs is the ids of those of changed that an analysis has output, and
+        circular the ids of the analyses not to run again because of these (see
         DataSetController.update_from_outputs())."""
 
+        columns = Columns.of(dataset)
+
         if rows_added_removed or filters_changed or weights_changed:
-            changed = set(map(lambda x: x.name, dataset))
-            circular = set()
+            changed = set(changed) | set(columns.names)
+            circular = frozenset()
 
         for analysis in self._project.analyses:
-            # an addon is only sent the variables its parent uses (see
-            # Options.addon_pb()), so a change to a variable only an addon
-            # uses changes nothing. it's still renamed in the addon's options
-            using = analysis.get_using(include_addons=False)
-            using_and_changed = using & (changed - outputs if analysis.id in circular else changed)
-            if not analysis.get_using().isdisjoint(renamed):
-                analysis.notify_changes(using_and_changed, renamed)
-            elif using_and_changed:
-                analysis.notify_changes(using_and_changed)
-            else:
+            concerning = changed - outputs if analysis.id in circular else changed
+            affected = analysis.affected_by(concerning, names, columns)
+            if affected:
+                analysis.notify_changes(affected)
+            elif rows_added_removed and analysis.get_producing():
                 # analysis uses no columns, but does create some
                 # so we should rerun it so it can recreate
-                if rows_added_removed and analysis.get_producing():
-                    analysis.notify_changes([])
+                analysis.notify_changes([])
 
     def _on_results(self, analysis):
         if self._coms is not None:
@@ -433,8 +436,8 @@ class Instance:
                     break
             return name
 
-        changed = set()
-        renamed = dict()
+        changed = set()  # the ids of the columns changed
+        names = set()  # the names taken or given up
         rows_added_removed = False
         written = [ ]
         deleted = [ ]
@@ -488,12 +491,15 @@ class Instance:
                         column.output_assigned_column_name = name
                         column.output_desired_column_name = desired_name
                         column.output_assigned_column_description = output.description
+                        names.add(name)
                     else:
                         column = columns_by_output_name[output.name]
                         if column.name == column.output_assigned_column_name:  # user hasn't changed the name
                             if column.output_desired_column_name != desired_name:  # but analysis has changed the name
                                 name = gen_output_column_name(desired_name)
-                                renamed[column.name] = name
+                                names.add(column.name)
+                                names.add(name)
+                                changed.add(column.id)
                                 column.name = name
                                 column.description = output.description
                                 column.output_assigned_column_name = name
@@ -509,22 +515,22 @@ class Instance:
                         if output.measure_type != column.measure_type:
                             column.clear()
                             column.change(measure_type=output.measure_type)
-                            changed.add(column.name)
+                            changed.add(column.id)
                     elif len(output.values) == 0:
                         column.clear()
                         column.change(measure_type=output.measure_type)
-                        changed.add(column.name)
+                        changed.add(column.id)
                     elif isinstance(output.values[0], int):
                         column.clear()
                         column.change(data_type=DataType.INTEGER, measure_type=output.measure_type)
                         if output.measure_type is not MeasureType.CONTINUOUS:
                             for level in output.levels:
                                 column.append_level(level.value, level.label)
-                        changed.add(column.name)
+                        changed.add(column.id)
                     elif isinstance(output.values[0], float):
                         if column.data_type is not DataType.DECIMAL or column.measure_type is not MeasureType.CONTINUOUS:
                             column.change(data_type=DataType.DECIMAL, measure_type=MeasureType.CONTINUOUS)
-                            changed.add(column.name)
+                            changed.add(column.id)
                     else:
                         # shouldn't get here
                         continue
@@ -547,9 +553,9 @@ class Instance:
                         if column.data_type == DataType.DECIMAL:
                             column.determine_dps()
 
-                        changed.add(column.name)
+                        changed.add(column.id)
 
-                    if column.name in changed:
+                    if column.id in changed:
                         written.append(column)
 
                     if response is None:
@@ -562,7 +568,8 @@ class Instance:
                 # delete columns
 
                 for column in to_delete:
-                    changed.add(column.name)
+                    changed.add(column.id)
+                    names.add(column.name)
                     deleted.append(column)
 
                     if response is None:
@@ -588,8 +595,8 @@ class Instance:
                 response.changesPosition = controller.mod_tracker.position
                 self._coms.send(response, self._instance_id)
 
-            self.update_analyses(dataset, changed=changed, renamed=renamed, rows_added_removed=rows_added_removed,
-                                 outputs={ column.name for column in written }, circular=circular)
+            self.update_analyses(dataset, changed=changed, names=names, rows_added_removed=rows_added_removed,
+                                 outputs={ column.id for column in written }, circular=circular)
 
         except Exception as e:
             log.exception(e)
@@ -598,16 +605,19 @@ class Instance:
         """Update what's calculated from an analysis' output columns, and add it
         to the response. Returns what to notify the analyses of, and which not
         to (see update_analyses())."""
-        columns = { column.name: column for column in dataset }
-        using = { analysis.id: { columns[name] for name in analysis.get_using(include_addons=False) if name in columns }
+        references = Columns.of(dataset)
+        columns = { column.id: column for column in dataset }
+        using = { analysis.id: { columns[id] for id in analysis.get_using(include_addons=False, columns=references) }
             for analysis in self._project.analyses if analysis.dataset is dataset }
         calculated, circular = self._controllers[dataset.id].update_from_outputs(analysis_id, outputs, deleted, using, response)
-        return { column.name for column in calculated }, circular
+        return { column.id for column in calculated }, circular
 
     def _on_weights_changed(self, event):
-        weights_column_name = event.data['weights']
+        # the user set the weights (see Weights): the id of the column, or
+        # None for no weights
+        weights_id = event.data['weights']
         dataset = event.source.dataset
-        dataset.set_weights_by_name(weights_column_name)
+        dataset.set_weights(weights_id if weights_id is not None else 0)
         self.update_analyses(dataset, weights_changed=True)
 
     def _on_fs_request(self, request):
@@ -1505,7 +1515,7 @@ class Instance:
         if not column_ids:
             return
         deleted = [ dataset.get_column_by_id(id) for id in column_ids ]
-        changed = { column.name for column in deleted }
+        names = { column.name for column in deleted }
         dataset.delete_columns_by_id(column_ids)
         broadcast = jcoms.DataSetRR()
         for id in column_ids:
@@ -1517,7 +1527,7 @@ class Instance:
         broadcast.viewOrderChanged = dataset.refresh_view_order()
         self._controllers[dataset.id].populate_schema_info(None, broadcast)
         self._coms.send(broadcast, self._instance_id)
-        self.update_analyses(dataset, changed=changed | calculated)
+        self.update_analyses(dataset, changed={ *column_ids, *calculated }, names=names)
 
     def _on_info(self, request):
 

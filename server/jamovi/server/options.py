@@ -5,6 +5,8 @@ from typing import Container
 
 from .jamovi_pb2 import AnalysisOption
 from .jamovi_pb2 import AnalysisOptions
+from .references import Reference
+from .references import is_reference
 from .sessionfiles import is_file_id
 
 
@@ -39,8 +41,8 @@ ADDON_NOTICES = (ADDONS_SKIPPED,)
 
 # applied to each column reference in an option's value (see
 # Option.convert_references()): the reference it becomes, or None for one
-# that goes
-ConvertReference = Callable[[str], str | None]
+# that goes. a reference is a column's id, or a name (see references.py)
+ConvertReference = Callable[[Reference], Reference | None]
 
 
 def write_value_to_pb(value, pb):
@@ -130,36 +132,26 @@ class Option:
         reference is kept, and value is left as it is."""
         return value
 
-    def get_using(self) -> set[str]:
-        using = set()
+    def get_references(self) -> set[Reference]:
+        references = set()
 
         def use(reference):
-            using.add(reference)
+            references.add(reference)
             return reference
 
         self.convert_references(self.get_value(), use)
-        return using
+        return references
 
-    def rename_using(self, changes: dict[str, str]):
-
-        def rename(reference):
-            return changes.get(reference, reference)
-
+    def convert_value(self, convert: ConvertReference):
+        # converts the references in the value (see convert_references())
         value = self.get_value()
-        renamed = self.convert_references(value, rename)
-        if renamed != value:
-            self.set_value(renamed)
+        converted = self.convert_references(value, convert)
+        if converted != value:
+            self.set_value(converted)
 
-    def prune_using(self, allowed: Container[str]):
-        # removes the use of any variable not in allowed
-
-        def prune(reference):
-            return reference if reference in allowed else None
-
-        value = self.get_value()
-        pruned = self.convert_references(value, prune)
-        if pruned != value:
-            self.set_value(pruned)
+    def prune_using(self, allowed: Callable[[Reference], bool]):
+        # removes each reference that isn't allowed
+        self.convert_value(lambda reference: reference if allowed(reference) else None)
 
     def gen_default(self):
         if 'default' in self.defn:
@@ -197,7 +189,7 @@ class Option:
 def _convert_reference(value: Any, convert: ConvertReference) -> Any:
     # anything else where a reference goes (from a malformed file, say) is
     # left as it is
-    if isinstance(value, str):
+    if is_reference(value):
         return convert(value)
     return value
 
@@ -510,8 +502,11 @@ class Options:
             if isinstance(value, dict):
                 write_value_to_pb({ **value, 'vars': vars_of(name) }, pb.options[i])
 
-    def get_using(self, include_addons=True):
-        using = set()
+    def get_references(self, include_addons=True) -> set[Reference]:
+        """The column references in the options: ids, and names that don't
+        resolve (see references.py). An option without a definition (an
+        addon's, from a file, with the addon not installed) has none"""
+        references = set()
         for i, name in enumerate(self._pb.names):
             if not include_addons and name.startswith(ADDONS_PREFIX):
                 continue
@@ -521,8 +516,44 @@ class Options:
                 continue
             pb = self._pb.options[i]
             option.attach(pb)
-            using.update(option.get_using())
-        return set(using)
+            references.update(option.get_references())
+        return references
+
+    def convert_pb(self, convert: ConvertReference, pb: AnalysisOptions | None = None):
+        """Converts the references in pb, in place: these options, or a copy
+        of them, about to be sent or written out. An option without a
+        definition is left as it is"""
+        if pb is None:
+            pb = self._pb
+        for i, name in enumerate(pb.names):
+            option = self._options.get(name)
+            if option is None:
+                continue
+            option = create_option(option.defn)
+            option.attach(pb.options[i])
+            option.convert_value(convert)
+
+    def from_engine(self, echo: AnalysisOptions, sent: AnalysisOptions, held: AnalysisOptions,
+                    reference: Callable[[str], Reference]):
+        """Converts echo, the options the engine gave back, in place, from
+        names to references. sent is the options as the engine was sent them,
+        and held as they were held then. An option given back as it was sent
+        is as it was held, so a column renamed since is still the same
+        column. In any other (set by the analysis itself), each name becomes
+        reference(name)"""
+        sent_pbs = dict(zip(sent.names, sent.options))
+        held_pbs = dict(zip(held.names, held.options))
+        for i, name in enumerate(echo.names):
+            option = self._options.get(name)
+            if option is None:
+                continue
+            pb = echo.options[i]
+            if name in held_pbs and sent_pbs.get(name) == pb:
+                pb.CopyFrom(held_pbs[name])
+                continue
+            option = create_option(option.defn)
+            option.attach(pb)
+            option.convert_value(lambda ref: reference(ref) if isinstance(ref, str) else ref)
 
     def own_pb(self):
         # the options, less those of addons
@@ -557,13 +588,18 @@ class Options:
                 del self._pb.names[i]
                 self._options.pop(opt_name, None)
 
-    def addon_pb(self, ns, name):
+    def addon_pb(self, ns, name, allowed: Callable[[Reference], bool] | None = None,
+                 convert: ConvertReference | None = None):
         # the options of an addon, named as the addon knows them. an addon
         # may only use the variables its parent uses, so any others are
         # removed (from what is returned, not from the options themselves,
-        # so they reappear if the parent takes them up again)
+        # so they reappear if the parent takes them up again). allowed says
+        # which (by default, the references its parent holds), and convert
+        # then converts the rest, as for the engine
         prefix = addon_prefix(ns, name)
-        allowed = self.get_using(include_addons=False)
+        if allowed is None:
+            parents = self.get_references(include_addons=False)
+            allowed = parents.__contains__
         pb = AnalysisOptions()
         pb.hasNames = True
         for i, opt_name in enumerate(self._pb.names):
@@ -580,17 +616,9 @@ class Options:
                 option = create_option(self._options[opt_name].defn)
                 option.attach(opt_pb)
                 option.prune_using(allowed)
+                if convert is not None:
+                    option.convert_value(convert)
         return pb
-
-    def rename_using(self, changes):
-        for i, name in enumerate(self._pb.names):
-            try:
-                option = self._options[name]
-            except KeyError:
-                continue
-            pb = self._pb.options[i]
-            option.attach(pb)
-            option.rename_using(changes)
 
     def file_ids(self, pb: AnalysisOptions | None = None):
         # see OptionFile

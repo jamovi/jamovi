@@ -9,6 +9,7 @@ from .analyses import Analysis
 from .jamovi_pb2 import AnalysisRequest
 from .jamovi_pb2 import AnalysisStatus
 from .pool import Pool
+from .references import Columns
 from .utils import conf
 from .utils import req_str
 from .i18n import _
@@ -113,11 +114,11 @@ class Scheduler:
         if analysis.ns not in self._modules:
             raise BadAnalysis(_('The module for this analysis is not installed, or is unavailable'))
 
-        request = self._to_message(analysis, perform)
+        request, sent = self._to_message(analysis, perform)
 
         log.debug('%s %s', 'sending_to_pool', req_str(request))
         stream = self._pool.add(request)
-        task = create_task(self._handle_results(request, stream))
+        task = create_task(self._handle_results(request, sent, stream))
         task.add_done_callback(self._run_done)
 
     def _run_done(self, f):
@@ -130,7 +131,10 @@ class Scheduler:
 
         self._send_next()
 
-    async def _handle_results(self, request, stream):
+    async def _handle_results(self, request, sent, stream):
+        # sent: the options as the engine was sent them, with names, and as
+        # they were held, to take the options it gives back (an error
+        # response from Engine included) back through the same names
 
         instance_id = request.instanceId
         analysis_id = request.analysisId
@@ -139,7 +143,7 @@ class Scheduler:
         try:
             async for results in stream:
                 log.debug('%s %s', 'results_received', req_str(request))
-                analysis.set_results(results, False)
+                analysis.set_results(results, False, sent=sent)
 
             log.debug('%s %s', 'results_received', req_str(request))
             results = stream.result()
@@ -160,7 +164,7 @@ class Scheduler:
                     # the engine has now written state of its own
                     analysis.state_dropped = False
 
-                analysis.set_results(results, status=status)
+                analysis.set_results(results, status=status, sent=sent)
 
         finally:
             if request.perform == PERFORM_INIT:
@@ -174,7 +178,7 @@ class Scheduler:
     def queue(self):
         return self._pool
 
-    def _addon_to_message(self, analysis, addon, addon_pb):
+    def _addon_to_message(self, analysis, addon, addon_pb, columns):
         # an addon is run along with its analysis, and is told which analysis
         # and revision it's for. it's sent its own options (see
         # Options.addon_pb()); what to perform is the analysis'
@@ -184,10 +188,12 @@ class Scheduler:
         addon_pb.name = addon.name
         addon_pb.ns = addon.ns
         addon_pb.revision = analysis.revision
-        addon_pb.options.CopyFrom(analysis.options.addon_pb(addon.ns, addon.name))
-        addon_pb.changed.extend(analysis.changes)
+        addon_pb.options.CopyFrom(analysis.addon_to_engine(addon, columns))
+        addon_pb.changed.extend(analysis.changes_to_engine(columns))
 
     def _to_message(self, analysis, perform):
+        # the request, and the options as sent and as held (see
+        # _handle_results()). the engine is sent names, never ids
 
         request_pb = AnalysisRequest()
 
@@ -202,16 +208,19 @@ class Scheduler:
         if limit:
             request_pb.maxDurationSeconds = int(limit)
 
+        columns = Columns.of(analysis.dataset)
+        sent, held = analysis.to_engine(columns)
+
         # the addons' options are carried in the analysis' options; each
         # addon is sent its own, and the analysis is sent none of them
         for addon in analysis.addons:
-            self._addon_to_message(analysis, addon, request_pb.addons.add())
+            self._addon_to_message(analysis, addon, request_pb.addons.add(), columns)
 
         if analysis.complete and analysis.needs_op:
 
             analysis.op.waiting = False
 
-            request_pb.options.CopyFrom(analysis.options.own_pb())
+            request_pb.options.CopyFrom(sent)
             analysis.write_addon_notices(request_pb.options)
             request_pb.perform = PERFORM_SAVE
             request_pb.path = analysis.op.path
@@ -221,9 +230,9 @@ class Scheduler:
 
             analysis.set_status(Analysis.Status.RUNNING)
 
-            request_pb.options.CopyFrom(analysis.options.own_pb())
+            request_pb.options.CopyFrom(sent)
             analysis.write_addon_notices(request_pb.options)
-            request_pb.changed.extend(analysis.changes)
+            request_pb.changed.extend(analysis.changes_to_engine(columns))
             request_pb.revision = analysis.revision
             request_pb.clearState = analysis.clear_state or analysis.state_dropped
 
@@ -232,4 +241,4 @@ class Scheduler:
             else:
                 request_pb.perform = PERFORM_RUN
 
-        return request_pb
+        return request_pb, (request_pb.options, held)
