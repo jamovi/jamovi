@@ -134,7 +134,7 @@ class VariablesView extends HTMLElement  implements DataSetView {
                         spellcheck: 'false',
                         autocomplete: 'off'
                     }),
-                    h('button', { class: 'jmv-search-field-clear', title: _('Clear the search'), 'aria-label': _('Clear the search') }, '\u00D7')),
+                    h('button', { class: 'jmv-search-field-clear', title: _('Clear the search'), 'aria-label': _('Clear the search') })),
                 h('span', { class: 'jmv-search-count', 'aria-live': 'polite' })),
             h('div', { class: 'jmv-variables-container', role: 'none' },
                 h('div', {
