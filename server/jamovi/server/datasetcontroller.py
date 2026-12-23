@@ -165,8 +165,8 @@ class DataSetController:
         # replay: an undo or redo. rows in these are data set rows, so
         # row operations are permitted regardless of the view order
         # cells_in_removed_rows: an undo's cells in the rows it removes, as
-        # (column_start, column_count, row_start, row_count). they're cleared
-        # with their rows, so they're changed cells too
+        # (column_ids, row_start, row_count). they're cleared with their rows,
+        # so they're changed cells too
 
         # we have to perform checks before we start making changes, as
         # we don't want to abort part way through, leaving things in an
@@ -205,11 +205,11 @@ class DataSetController:
             self._on_dataset_del_rows(request, response, changes, replay)
             self._on_dataset_ins_cols(request, response, changes)
             self._on_dataset_ins_rows(request, response, changes, replay)
-            self._on_dataset_mod_cols(request, response, changes)
+            self._on_dataset_mod_cols(request, response, changes, replay)
             self._on_dataset_sort(request, response, changes)
             self._on_dataset_search(request, changes)
             if cells is not None:
-                self._apply_cells(request, response, changes, cells)
+                self._apply_cells(request, response, changes, cells, replay)
         finally:
             log.debug('DataSet changes complete')
 
@@ -447,7 +447,10 @@ class DataSetController:
                 column.set_needs_parse()
                 column.parse_formula()
                 if column.formula_message != message:
-                    changes['columns'].add(column)
+                    fixed = { column, *column.dependents }
+                    to_calc.update(fixed)
+                    changes['columns'].update(fixed)
+                    changes['data_changed'].update(fixed)
 
         for column in to_calc:
             column.set_needs_parse()
@@ -536,6 +539,8 @@ class DataSetController:
             column = None
             if request_schema_columns[i].id == 0:
                 column = self._data[request_schema_columns[i].index]
+                # recorded on the request, so a redo deletes the same column
+                request_schema_columns[i].id = column.id
             else:
                 column = self._data.get_column_by_id(request_schema_columns[i].id)
 
@@ -594,6 +599,7 @@ class DataSetController:
 
         for column in to_delete:
             changes['deleted_columns'].add(column)
+            self._data.is_edited = True
 
         if filter_deleted:
             # filter names could have changed
@@ -696,7 +702,13 @@ class DataSetController:
                         next_column_name = self._calc_column_name(check_column, old_name, transform_name)
                         self._apply_column_name(check_column, next_column_name, cols_changed, reparse)
 
-    def _on_dataset_mod_cols(self, request, response, changes):
+    def _on_dataset_mod_cols(self, request, response, changes, replay=False):
+
+        # an undo or redo can be of a change to an output column, which its
+        # analysis has removed since. there's nothing to change then
+        gone = set()
+        if replay:
+            gone = { column_pb.id for column_pb in request.schema.columns } - { column.id for column in self._data }
 
         if self._data.ex_filtered and self._data.has_filters:
             # some operations are forbidden when filtered rows are hidden/excluded
@@ -710,7 +722,7 @@ class DataSetController:
                             _('You cannot modify transforms that affect filters when filtered rows are hidden'))
 
             for column_pb in request.schema.columns:
-                if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('MODIFY'):
+                if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('MODIFY') and column_pb.id not in gone:
                     if column_pb.id != 0:
                         column = self._data.get_column_by_id(column_pb.id)
                         if not column.is_filter and any(dep.is_filter for dep in column.dependents):
@@ -779,7 +791,6 @@ class DataSetController:
             else:
                 pass  # deletion handled further down
 
-        virtualise_column = None
         request_schema_columns = []
 
         if request.incSchema and request.schema.filtersVisible != self._data.filters_visible:
@@ -792,7 +803,10 @@ class DataSetController:
                 cols_changed.add(column)
 
         for column_pb in request.schema.columns:
-            if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('MODIFY'):
+            if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('MODIFY') and column_pb.id not in gone:
+                if ColumnType(column_pb.columnType) == ColumnType.NONE:
+                    continue  # a virtual column, to stay one
+
                 column = None
                 if column_pb.id != 0:
                     column = self._data.get_column_by_id(column_pb.id)
@@ -800,16 +814,7 @@ class DataSetController:
                     column = self[column_pb.index]
 
                 self._mod_tracker.log_column_modification(column, column_pb)
-                if ColumnType(column_pb.columnType) == ColumnType.NONE:
-                    if virtualise_column is None or column.index < virtualise_column.index:
-                        virtualise_column = column
-                    cols_changed.add(column)
-                else:
-                    request_schema_columns.append(column_pb)
-
-        if virtualise_column is not None:
-            deleted_columns = self._data._virtualise_column(virtualise_column)  # this will virtualise everything to the right of this column
-            changes['deleted_columns'].update(deleted_columns)
+                request_schema_columns.append(column_pb)
 
         if len(request_schema_columns) > 0:
 
@@ -830,7 +835,7 @@ class DataSetController:
             for i in range(self._data.column_count, min_index):
                 column = self._data[i]
                 column.realise()
-                self._mod_tracker.log_column_realisation(column)
+                self._mod_tracker.set_cells_as_edited(column, 0, self._data.row_count - 1)
                 cols_changed.add(column)
 
             for column_pb in request_schema_columns:
@@ -1192,6 +1197,7 @@ class DataSetController:
                 block_pb = request.data[i]
                 block = { 'row_start': block_pb.rowStart, 'column_start': block_pb.columnStart }
                 block['row_indices'] = list(block_pb.rowIndices) if len(block_pb.rowIndices) > 0 else None
+                block['column_ids'] = list(block_pb.columnIds)
                 blocks[i] = block
                 row_count = 0
                 col_count = 0
@@ -1330,7 +1336,17 @@ class DataSetController:
                 block['row_indices'] = self._data.get_data_indices(row_start, row_count)
                 request.data[i].rowIndices[:] = block['row_indices']
 
-    def _apply_cells(self, request, response, changes, cells):
+    def _columns_of_block(self, block):
+        """the columns of a block of cells, left to right. these are the ones
+        displayed from its column_start, or, if it has column_ids (see
+        DataBlock), the ones with those, with None for any now gone"""
+        if block['column_ids']:
+            columns = { self._mod_tracker.get_history_id(column): column for column in self._data }
+            return [ columns.get(column_id) for column_id in block['column_ids'] ]
+        start = block['column_start']
+        return list(islice(self._data.columns_ex_hidden, start, start + block['column_count']))
+
+    def _apply_cells(self, request, response, changes, cells, replay=False):
 
         data, bottom_most_row_index, right_most_column_index = cells
 
@@ -1340,20 +1356,17 @@ class DataSetController:
         if self._data.ex_filtered and self._data.has_filters:
             # Some operations are forbidden when filtered rows are hidden/excluded
             for block in data:
-                column_start = block['column_start']
-                column_count = block['column_count']
-                column_end = column_start + column_count
-
-                for column in islice(self._data.columns_ex_hidden, column_start, column_end):
-                    if any(dep.is_filter for dep in column.dependents):
+                for column in self._columns_of_block(block):
+                    if column is not None and any(dep.is_filter for dep in column.dependents):
                         raise ForbiddenOp(
                             _('Could not modify columns'),
                             _('You cannot modify columns that affect filters when filtered rows are hidden'))
 
         data_list = []
 
-        for block in data:
-            self._mod_tracker.log_data_write(block['column_start'], block['column_count'], block['row_indices'])
+        if not replay:
+            for block in data:
+                self._mod_tracker.log_data_write(self._columns_of_block(block), block['row_indices'])
 
         # view rows aren't data set rows when searching (fewer rows displayed),
         # so how far the data set extends follows the rows resolved to
@@ -1367,7 +1380,9 @@ class DataSetController:
         n_cols_before = self._data.total_column_count
         n_rows_before = self._data.row_count
 
-        if right_most_column_index != -1:
+        # an undo or a redo has already removed, or inserted, the columns the
+        # change made real
+        if right_most_column_index != -1 and not replay:
             right_most_column_data = self._get_column(right_most_column_index, 0, True)
             right_most_index = right_most_column_data['column'].index + (right_most_column_index - right_most_column_data['index'])  # right_most_column_index is a display index and _get_column will return the last column that
             for i in range(self._data.column_count, right_most_index + 1):
@@ -1375,31 +1390,29 @@ class DataSetController:
                 if column.is_virtual:
                     column.realise()
                     cols_changed.add(column)
-                    self._mod_tracker.log_column_realisation(column)
+                    self._mod_tracker.set_cells_as_edited(column, 0, self._data.row_count - 1)
+
+        if not replay:
+            # recorded on the request, so a redo writes to the same columns,
+            # wherever they are at the time
+            for i, block in enumerate(data):
+                block['column_ids'] = [ self._mod_tracker.get_history_id(column) for column in self._columns_of_block(block) ]
+                request.data[i].columnIds[:] = block['column_ids']
 
         for block in data:
-            col_start = block['column_start']
             row_indices = block['row_indices']
             col_count = block['column_count']
 
             if len(row_indices) == 0 or col_count == 0:
                 continue
 
-            base_index = 0
-            search_index = col_start
             data_col_count = 0
-            for i in range(col_count):
-
-                column_data = self._get_column(search_index, base_index, True)
-                column = column_data['column']
+            for i, column in enumerate(self._columns_of_block(block)):
 
                 if column is None:
-                    break
+                    continue
 
-                base_index = column.index + 1
-                search_index = 0
-
-                if column.is_virtual is False and column.column_type not in { ColumnType.COMPUTED, ColumnType.RECODED, ColumnType.FILTER }:
+                if column.is_virtual is False and column.column_type not in { ColumnType.COMPUTED, ColumnType.RECODED, ColumnType.FILTER, ColumnType.OUTPUT }:
                     data_list.append({ 'column': column, 'row_indices': row_indices, 'values': block['values'][i] })
 
                 if column.column_type == ColumnType.DATA or column.column_type == ColumnType.NONE:
@@ -1455,7 +1468,7 @@ class DataSetController:
                         elif not is_int32(value):
                             raise TypeError(_("Value is too large for column '{}' of type integer").format(column.name))
 
-            if col_count > 0 and data_col_count == 0:
+            if col_count > 0 and data_col_count == 0 and not replay:
                 raise TypeError(_("Cannot assign to these columns."))
 
         if bottom_most_row_index >= self._data.row_count:
@@ -1636,20 +1649,19 @@ class DataSetController:
     @staticmethod
     def _with_cells(blocks, cells):
         """blocks of cells written, with more changed cells, as runs of rows
-        (column_start, column_count, row_start, row_count). a run goes in the
-        block of the same columns, if there's one, to be reported with it"""
+        (column_ids, row_start, row_count). a run goes in the block of the
+        same columns, if there's one, to be reported with it"""
         blocks = list(blocks)
-        for column_start, column_count, row_start, row_count in cells:
+        for column_ids, row_start, row_count in cells:
             row_indices = list(range(row_start, row_start + row_count))
             for i, block in enumerate(blocks):
-                if block['column_start'] == column_start and block['column_count'] == column_count:
+                if block['column_ids'] == column_ids:
                     row_indices = block['row_indices'] + row_indices
                     blocks[i] = { **block, 'row_indices': row_indices, 'in_view_rows': False }
                     break
             else:
                 blocks.append({
-                    'column_start': column_start,
-                    'column_count': column_count,
+                    'column_ids': column_ids,
                     'row_indices': row_indices,
                     'in_view_rows': False,
                     'clear': True,
@@ -1657,10 +1669,13 @@ class DataSetController:
         return blocks
 
     def _populate_changed_cells(self, request, response, data):
-        # the response describes the changed cells in view rows
+        # the response describes the changed cells in view rows, and in the
+        # columns as they're displayed
         del response.data[:]
         response.incData = True
+        displayed_at = { column: i for i, column in enumerate(self._data.columns_ex_hidden) }
         for block in data:
+            column_runs = list(runs(displayed_at[column] for column in self._columns_of_block(block) if column in displayed_at))
             # the rows written are where the client put them, unless this
             # request also reordered the view
             if block['in_view_rows'] and not response.viewOrderChanged:
@@ -1669,12 +1684,13 @@ class DataSetController:
                 view_rows = sorted(set(self._data.get_view_indices(block['row_indices'])))
                 view_runs = runs(view_rows)
             for row_start, row_count in view_runs:
-                n_block = response.data.add()
-                n_block.rowStart = row_start
-                n_block.columnStart = block['column_start']
-                n_block.rowCount = row_count
-                n_block.columnCount = block['column_count']
-                n_block.clear = block['clear']
+                for column_start, column_count in column_runs:
+                    n_block = response.data.add()
+                    n_block.rowStart = row_start
+                    n_block.columnStart = column_start
+                    n_block.rowCount = row_count
+                    n_block.columnCount = column_count
+                    n_block.clear = block['clear']
 
         self._populate_cells(request, response)
 
