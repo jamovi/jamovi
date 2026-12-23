@@ -232,20 +232,6 @@ class Option<T=any> {
         return [...new Set(getReferences(this._template, this.getValue()))];
     }
 
-    getAssignedOutputs() {
-        if (this._isLeaf)
-            return this._onGetAssignedOutputs();
-        else {
-            let r = [];
-            for (let i = 0; i < this.children.length; i++) {
-                let child = this.children[i];
-                r = r.concat(child.getAssignedOutputs());
-            }
-            r = [...new Set(r)];
-            return r;
-        }
-    }
-
     renameLevel(column: LevelColumn, oldLabel: string, newLabel: string, getOption) {
         if (this._isLeaf)
             this._onRenameLevel(column, oldLabel, newLabel, getOption);
@@ -254,21 +240,6 @@ class Option<T=any> {
                 this.children[i].renameLevel(column, oldLabel, newLabel, getOption);
         }
     }
-
-    clearColumnUse(columnName: string) {
-        if (this._isLeaf)
-            this._onClearColumnUse(columnName);
-        else {
-            for (let i = 0; i < this.children.length; i++)
-                this.children[i].clearColumnUse(columnName);
-        }
-    }
-
-    _onGetAssignedOutputs() {
-        return [];
-    }
-
-    _onClearColumnUse(columnName: string) {  };
 
     _onRenameLevel(column: LevelColumn, oldLevel, newLevel, getOption) {  };
 }
@@ -313,55 +284,24 @@ class Variable extends Option<Reference> {
     constructor(template, value: Reference) {
         super(template, value, true);
     }
-
-    override _onClearColumnUse(columnName) {
-        if (this._value === columnName)
-            this._value = null;
-    }
 }
 
 class Variables extends Option<Reference[]> {
     constructor(template, value: Reference[]) {
         super(template, value, true);
     }
-
-    override _onClearColumnUse(columnName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] === columnName) {
-                    this._value.splice(i, 1);
-                    i -= 1;
-                }
-            }
-        }
-    }
 }
 
-class Output extends Variable {
-    constructor(template, value: any) {
-        super(template, value);
-    }
+/**
+ * An Output's value: whether its columns are wanted, and two lists the
+ * server and jmvcore keep (vars is held as [ ], and the output columns are
+ * the data set's; synced is the engine's). It refers to no column.
+ */
+export type OutputValue = { value: boolean, vars: string[], synced: string[] };
 
-    override _onGetAssignedOutputs() {
-        if (this._value !== null)
-            return [ this._value ];
-        else
-            return [];
-    }
-}
-
-class Outputs extends Variables {
-    constructor(template, value: Reference[]) {
-        super(template, value);
-    }
-
-    override _onGetAssignedOutputs() {
-        let r = [];
-        if (this._value !== null)
-            r = this._value;
-
-        r = [...new Set(r)];
-        return r;
+class Output extends Option<OutputValue> {
+    constructor(template, value: OutputValue) {
+        super(template, value, true);
     }
 }
 
@@ -369,36 +309,11 @@ class Terms extends Option<Reference[][]> {
     constructor(template, value: Reference[][]) {
         super(template, value, true);
     }
-
-    override _onClearColumnUse(columnName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                for (let j = 0; j < this._value[i].length; j++) {
-                    if (this._value[i][j] === columnName) {
-                        this._value.splice(i, 1);
-                        i -= 1;
-                        break;
-                    }
-                }
-            }
-        }
-    }
 }
 
 class Term extends Option<Reference[]> {
     constructor(template, value: Reference[]) {
         super(template, value, true);
-    }
-
-    override _onClearColumnUse(columnName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] === columnName) {
-                    this._value = null;
-                    return;
-                }
-            }
-        }
     }
 }
 
@@ -407,22 +322,6 @@ class Pairs extends Option<{i1: Reference, i2: Reference}[]> {
         super(template, value, true);
     }
 
-    override _onClearColumnUse(columnName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] !== null) {
-                    if (this._value[i].i1 === columnName)
-                        this._value[i].i1 = null;
-                    if (this._value[i].i2 === columnName)
-                        this._value[i].i2 = null;
-                    if (this._value[i].i1 === null && this._value[i].i2 === null) {
-                        this._value.splice(i, 1);
-                        i -= 1;
-                    }
-                }
-            }
-        }
-    }
 }
 
 class Group extends Option<{ [name:string]: any }> {
@@ -563,7 +462,6 @@ const OptionTypes = {
     Output: Output,
     Variable: Variable,
     Variables: Variables,
-    Outputs: Outputs,
     Terms: Terms,
     Term: Term,
     Pairs: Pairs,
@@ -606,16 +504,6 @@ export class Options {
         this._changingHandles.push(handle);
     }
 
-    getAssignedOutputs() {
-        let r = [];
-        for (let name in this._options) {
-            let option = this._options[name];
-            r = r.concat(option.getAssignedOutputs());
-        }
-        r = [...new Set(r)];
-        return r;
-    }
-
     getAssignedColumns() {
         let r = [];
         for (let name in this._options) {
@@ -624,13 +512,6 @@ export class Options {
         }
         r = [...new Set(r)];
         return r;
-    }
-
-    clearColumnUse(columnName) {
-        for (let name in this._options) {
-            let option = this._options[name];
-            option.clearColumnUse(columnName);
-        }
     }
 
     /** a relabel of a level of column, rewritten into the Level options (a
