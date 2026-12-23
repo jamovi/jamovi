@@ -83,7 +83,10 @@ class TableView extends HTMLElement implements DataSetView {
     _termsWhole = new Set<number>();  // the column ids whose term matches the whole cell
     _picks = new Map<number, { labels: Set<string>, missing: boolean }>();  // level columns with something unticked: what's ticked
     _searchRequest: number;
+    _searchesRunning = 0;  // sent, but not answered yet
     _searchOpen = false;
+    // a sort, a search or the column boxes on, when the bar last updated
+    _barActive = false;
     _searchWhole = false;
     _setSearchMode!: (whole: boolean) => void;
     _searchTimer: ReturnType<typeof setTimeout>;
@@ -695,13 +698,9 @@ class TableView extends HTMLElement implements DataSetView {
 
         // searching one column is its box beneath the header
         this.controller.on('openSearch', (columnIds?: number[]) => columnIds?.length ? this.openColumnFilter(columnIds[0]) : this.openSearch());
-        this.controller.on('toggleSearch', () => {
-            // an empty bar closes again; a search or sort is never lost to it
-            if (this._searchOpen && this.$searchInput.value === '' && this.model.attributes.sortKeys.length === 0)
-                this._closeSearch();
-            else
-                this.openSearch(true);
-        });
+        // the ribbon's Search opens the bar, or goes to its search; only the
+        // bar's × closes it
+        this.controller.on('toggleSearch', () => this.openSearch(true));
         this.model.on('change:search', () => {
             let search = this.model.attributes.search;
             if (search.text !== '')
@@ -809,12 +808,24 @@ class TableView extends HTMLElement implements DataSetView {
         this.$searchInput.focus();
     }
 
+    // the bar's ×: ends the sort and every search, and closes the bar (the
+    // only way it closes)
     _closeSearch() {
         clearTimeout(this._searchTimer);
         this._searchOpen = false;
         this.$searchInput.value = '';
-        if (this.model.isSearching())
-            this._applySearch();
+        this._terms.clear();
+        this._termsWhole.clear();
+        this._picks.clear();
+        for (let $input of this.$filterRow.querySelectorAll('input'))
+            $input.value = '';
+        for (let $cell of this.$filterRow.querySelectorAll('.jmv-filter-cell'))
+            $cell.remove();
+        if (this._filtersShown)
+            this._setFiltersShown(false);
+        this._applySearch();
+        if (this.model.attributes.sortKeys.length > 0)
+            this.controller.setSort([ ]);
         this._updateSortBar();
         this.$searchInput.blur();
     }
@@ -827,13 +838,15 @@ class TableView extends HTMLElement implements DataSetView {
         let terms: SearchTerm[] = [ ...this._terms ].filter(([ , term ]) => term !== '').map(([ columnId, term ]) => ({ columnId, text: term, whole: this._termsWhole.has(columnId) }));  // each box has its own mode
         for (let [ columnId, pick ] of this._picks)
             terms.push({ columnId, text: '', whole: false, labels: [ ...pick.labels ], missing: pick.missing });
-        if (text === '' && current.text === '' && terms.length === 0 && (current.terms ?? [ ]).length === 0) {
+        // nothing to end (a search still running isn't the current one yet)
+        if (this._searchesRunning === 0 && text === '' && current.text === '' && terms.length === 0 && (current.terms ?? [ ]).length === 0) {
             this.classList.remove('search-pending');
             return;
         }
         // the rows dim while the search runs, so the new rows appearing is expected
         let request = (this._searchRequest ?? 0) + 1;
         this._searchRequest = request;
+        this._searchesRunning++;
         this.classList.add('search-pending');
         try {
             await this.model.setSearch({ text, columnIds: [ ], whole: this._searchWhole, terms });
@@ -844,6 +857,7 @@ class TableView extends HTMLElement implements DataSetView {
             this.controller._notifyEditProblem({ title: error.message, message: error.cause, type: 'error' });
         }
         finally {
+            this._searchesRunning--;
             if (this._searchRequest === request)  // a later search keeps them dimmed
                 this.classList.remove('search-pending');
         }
@@ -962,7 +976,17 @@ class TableView extends HTMLElement implements DataSetView {
     _updateSortBar() {
         let wasOpen = this.$sortBar.classList.contains('open');
         let sortKeys = this.model.attributes.sortKeys;
-        let open = sortKeys.length > 0 || this._searchOpen || this.model.isSearching() || this._filtersShown;
+        // a sort, a search or the column boxes starting opens the bar, and it
+        // stays open, whatever ends them, until its × is pressed (after
+        // which the sort and search it ended aren't a start). a search still
+        // running isn't one either: it was made from the bar, and may be
+        // answered after the ×
+        let searching = this.model.isSearching() && this._searchesRunning === 0;
+        let active = sortKeys.length > 0 || searching || this._filtersShown;
+        if (active && ! this._barActive)
+            this._searchOpen = true;
+        this._barActive = active;
+        let open = this._searchOpen;
         this.classList.toggle('sorting', open);  // header sort arrows on hover while the bar is open
         let items: HTMLElement[] = [ ];
 
@@ -994,23 +1018,20 @@ class TableView extends HTMLElement implements DataSetView {
                 items.push($resort);
             }
 
-            // with a sort or search on, it clears them and the bar stays
-            // open; with none, it closes the bar
-            let active = sortKeys.length > 0 || this.model.isSearching() || this.$searchInput.value !== ''
+            // Clear ends the sort and searches, and the bar stays open; the
+            // × beside it ends them too, and closes the bar
+            let clearable = sortKeys.length > 0 || this.model.isSearching() || this.$searchInput.value !== ''
                 || this._terms.size > 0 || this._picks.size > 0;
-            let $clear = active
-                ? h('button', { class: 'jmv-sort-bar-clear', title: _('Clear the search and the sort') }, _('Clear'))
-                : h('button', { class: 'jmv-sort-bar-clear', title: _('Close the search and sort bar') }, _('Close'));
+            let $clear = h('button', { class: 'jmv-sort-bar-clear', title: _('Clear the search and the sort') }, _('Clear'));
+            if ( ! clearable)
+                $clear.setAttribute('aria-disabled', 'true');
             $clear.addEventListener('click', () => {
-                if (active)
+                if (clearable)
                     this._clearSearchAndSort();
-                else {
-                    if (this._filtersShown)
-                        this._setFiltersShown(false);
-                    this._closeSearch();
-                }
             });
-            items.push($clear);
+            let $close = h('button', { class: 'jmv-sort-bar-close jmv-search-field-clear', title: _('Close the search and sort bar'), 'aria-label': _('Close the search and sort bar') });
+            $close.addEventListener('click', () => this._closeSearch());
+            items.push($clear, $close);
         }
 
         let startHeight = this.$sortBar.offsetHeight;
