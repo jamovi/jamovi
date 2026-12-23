@@ -458,8 +458,7 @@ class ModTracker:
 
             for column in self._data:
                 if column.transform == transform.id:
-                    column_pb = new_event.schema.columns.add()
-                    self._populate_column_schema(column, column_pb)
+                    self.log_column_modification(column)
 
     def log_column_deletion(self, column):
         if self._active:

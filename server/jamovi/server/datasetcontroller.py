@@ -997,21 +997,28 @@ class DataSetController:
                 cols_changed.add(column)
 
         # handle transform deletions
-        for trans_pb in request.schema.transforms:
-            if trans_pb.action == jcoms.DataSetSchema.TransformSchema.Action.Value('REMOVE'):
-                self._mod_tracker.log_transform_deletion(self._data.get_transform_by_id(trans_pb.id))
-                removed_transform = self._data.remove_transform(trans_pb.id)
-                changes['deleted_transforms'].add(removed_transform)
-                for column in self._data:
-                    if column.transform == trans_pb.id:
-                        column.transform = 0
-                        reparse.add(column)
-                        parent_name = ''
-                        if column.parent_id > 0:
-                            parent = self._data.get_column_by_id(column.parent_id)
-                            parent_name = parent.name
-                        new_column_name = self._calc_column_name(column, parent_name, removed_transform.get_suffix())
-                        self._apply_column_name(column, new_column_name, cols_changed, reparse)
+        trans_deleted = [ self._data.get_transform_by_id(trans_pb.id) for trans_pb in request.schema.transforms
+            if trans_pb.action == jcoms.DataSetSchema.TransformSchema.Action.Value('REMOVE') ]
+
+        # logged before any columns are renamed, as that can rename others
+        for transform in trans_deleted:
+            self._mod_tracker.log_transform_deletion(transform)
+
+        for transform in trans_deleted:
+            for column in self._data:
+                if column.transform == transform.id:
+                    column.transform = 0
+                    reparse.add(column)
+                    parent_name = ''
+                    if column.parent_id > 0:
+                        parent = self._data.get_column_by_id(column.parent_id)
+                        parent_name = parent.name
+                    new_column_name = self._calc_column_name(column, parent_name, transform.get_suffix())
+                    self._apply_column_name(column, new_column_name, cols_changed, reparse)
+            # not before, as renaming a column renames the transforms of it,
+            # which can use the same transform
+            self._data.remove_transform(transform.id)
+            changes['deleted_transforms'].add(transform)
 
         # dependent columns need to be reparsed too
         dependents = set()
