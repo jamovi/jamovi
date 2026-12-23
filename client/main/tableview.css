@@ -551,6 +551,23 @@
     margin-inline-start: auto;
 }
 
+.jmv-sort-bar .jmv-sort-bar-clear[aria-disabled] {
+    color: #A0A0A0;
+    cursor: default;
+}
+
+/* the ×, closing the bar */
+.jmv-sort-bar .jmv-sort-bar-close {
+    justify-content: center;
+    width: 22px;
+    padding: 0;
+    color: #888888;
+}
+
+.jmv-sort-bar .jmv-sort-bar-close:hover {
+    color: #333333;
+}
+
 .jmv-column-header-sort::before {
     content: '\25B2\FE0E';
 }
