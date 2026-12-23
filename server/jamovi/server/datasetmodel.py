@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
 import typing
 from contextlib import asynccontextmanager
 
@@ -73,7 +72,6 @@ class DataSetModel:
     _store: Store | None
     _id: int
     _name: str
-    _reuseable_virtual_ids: deque
     _filters_visible: bool
     _is_edited: bool = False
     _perms: Permissions
@@ -96,7 +94,6 @@ class DataSetModel:
         self._store = None
         self._id = 0
         self._name = ''
-        self._reuseable_virtual_ids = deque([])
         self._filters_visible = True
         self._sort_keys = [ ]
         self._search = None  # only for this session; not saved, nor undoable
@@ -843,37 +840,10 @@ class DataSetModel:
         for i in range(n_virtual, DataSetModel.N_VIRTUAL_COLS):
             index = self.total_column_count
             column = Column(self)
-            id = self._next_id
-            if len(self._reuseable_virtual_ids) > 0:
-                id = self._reuseable_virtual_ids.popleft()
-            else:
-                self._next_id += 1
-            column.id = id
+            column.id = self._next_id
+            self._next_id += 1
             column.index = index
             self._columns.append(column)
-
-    def get_column(self, index, base=0, is_display_index=False):
-        column = None
-        if is_display_index is True:
-            count = 0
-            i = 0
-            while True:
-                next_index = base + count + i
-                if next_index >= self.total_column_count:
-                    break
-                column = self[next_index]
-                if column.hidden is False:
-                    if count == index:
-                        break
-                    count += 1
-                else:
-                    i += 1
-        else:
-            next_index = base + index
-            if next_index < self.total_column_count:
-                column = self[next_index]
-
-        return column
 
     def index_from_visible_index(self, d_index):
         count = -1
@@ -884,17 +854,6 @@ class DataSetModel:
                 count += 1
             if count == d_index:
                 return column.index
-        return -1
-
-    def index_to_visible_index(self, index):
-        i = 0
-        for column in self._columns:
-            if column.index == index:
-                return i
-
-            if column.hidden is False:
-                i += 1
-
         return -1
 
     @property
@@ -916,17 +875,6 @@ class DataSetModel:
         for column in self._columns:
             if column.hidden is False:
                 count += 1
-        return count
-
-    @property
-    def visible_real_column_count(self):
-        count = 0
-        for column in self._columns:
-            if column.is_virtual:
-                break
-            elif column.hidden is False:
-                count += 1
-
         return count
 
     @property
@@ -1021,22 +969,6 @@ class DataSetModel:
             try_name = name + ' (' + str(i) + ')'
             i += 1
         return name
-
-    def _virtualise_column(self, column):
-        index = column.index
-        for i in range(self.column_count - 1, index - 1, -1):
-            wrapper = self[i]
-            wrapper._child = None
-            wrapper.prep_for_deletion()
-
-        self._dataset.delete_columns(index, self.column_count - 1)
-
-        deleted_columns = [None] * ((self.total_column_count - self.column_count) - DataSetModel.N_VIRTUAL_COLS)
-        for i in range(len(deleted_columns)):
-            deleted_columns[i] = self._columns[-1 - i]
-            self._reuseable_virtual_ids.appendleft(deleted_columns[i].id)
-        self._columns = self._columns[:-len(deleted_columns)]
-        return deleted_columns
 
     def _realise_column(self, column):
         self._check_perms(column_count=self.column_count + 1)

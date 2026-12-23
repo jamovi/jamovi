@@ -743,6 +743,11 @@ message DataSetRR {
         // when present, the rows of this block are these data set row
         // indices, rather than the view rows rowStart to rowStart + rowCount
         repeated int32 rowIndices = 10 [packed=true];
+
+        // when present, the columns of this block are the ones with these
+        // ids, rather than the ones displayed from columnStart. -1 is the
+        // first of the empty columns after the data, -2 the second, and so on
+        repeated int32 columnIds = 11 [packed=true];
     }
 
     message RowData {
