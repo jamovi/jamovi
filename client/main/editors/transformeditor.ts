@@ -190,17 +190,23 @@ class TransformEditor extends HTMLElement {
 
         let elements3 = this._addTransformUIItem('');
 
+        // Escape puts the formulas back as they were. taken on capture, as it's
+        // also what takes focus out of them (their loop's exit key), which
+        // saves them. with the formula editor open, it only closes that
         window.addEventListener('keydown', event => {
             if ( ! this.$contents.classList.contains('super-focus'))
                 return;
 
-            if (event.key === 'Escape') {
+            if (event.key === 'Escape' && ! dropdown.isVisible()) {
+                // a formula keeps what's typed as it loses focus, so it has
+                // to lose it before they're put back
+                if (this.$options.contains(document.activeElement))
+                    (document.activeElement as HTMLElement).blur();
                 this.formula = this._undoFormula;
                 this._createFormulaUI(false);
                 tarp.hide('recode-formula');
-                dropdown.hide();
             }
-        });
+        }, true);
 
 
         let $bottom = h('div', { class: 'jmv-transform-editor-bottom' });
