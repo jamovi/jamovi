@@ -1680,6 +1680,11 @@ class DataSetController:
                 if dep.is_filter:
                     filter_changed = True
 
+        if filter_changed:
+            dependents = self._dependents_of_filters()
+            recalc.update(dependents)
+            cols_changed.update(dependents)
+
         self._data.is_edited = True
 
         for i in range(n_cols_before, self._data.total_column_count):  # cols added
@@ -1699,6 +1704,10 @@ class DataSetController:
             column.set_needs_parse()
         for column in reparse:
             column.parse_formula()
+
+        # left to right, so filters are calculated before what's filtered
+        recalc = sorted(recalc, key=lambda x: x.index)
+
         for column in recalc:
             column.set_needs_recalc()
         for column in recalc:
@@ -1745,7 +1754,7 @@ class DataSetController:
         recalc = dependents
         if any(column.is_filter for column in dependents):
             changes['filters_changed'] = True
-            recalc = [ column for column in self._data if not column.is_virtual ]
+            recalc = dependents | self._dependents_of_filters()
         # left to right, so filters are calculated before what's filtered
         recalc = sorted(recalc, key=lambda x: x.index)
 
@@ -1761,6 +1770,17 @@ class DataSetController:
         changes['data_changed'].update(cells, recalc)
 
         changes['cell_blocks'] = blocks
+
+    def _dependents_of_filters(self):
+        """the columns calculated from only the rows that aren't filtered (with
+        VMEAN() say), and from those. the filters aren't among what these's
+        formulas refer to, so they aren't among the filters' dependents"""
+        dependents = set()
+        for column in self._data:
+            if column.uses_column_formula:
+                dependents.add(column)
+                dependents.update(column.dependents)
+        return dependents
 
     @staticmethod
     def _with_cells(blocks, cells):
