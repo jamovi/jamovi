@@ -187,8 +187,11 @@ class ViewController extends EventEmitter {
     }
 
     _isDeletable(column: Column): boolean {
-        // output columns are removed through the analysis that produces them
-        return column.columnType !== ColumnType.NONE && column.columnType !== ColumnType.OUTPUT;
+        // output columns are removed through the analysis that produces them.
+        // one made by hand (see createColumn) has no analysis to do that
+        if (column.columnType === ColumnType.OUTPUT)
+            return column.outputAnalysisId === 0;
+        return column.columnType !== ColumnType.NONE;
     }
 
     async setSort(sortKeys: SortKey[]) {
