@@ -22,6 +22,9 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
     parent: AnalyseTab;
     hidden: boolean = false;
     iconUrl: string | undefined;
+    // while the ribbon has no room for it: the More button it's opened from
+    // (see RibbonOverflow)
+    overflowAnchor: HTMLElement | null = null;
 
     constructor(title:string, name:string, keyTipKey:string, items: any[], right: boolean, containsNew: boolean, iconUrl?: string) {
         super();
@@ -312,12 +315,47 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
         return [];
     }
 
+    // its menu as a child of another (the More button's, while the ribbon
+    // has no room for it), beside the item there that it's opened from.
+    // it's placed in that menu, which only stays open while focus is in it
+    showMenuFrom(item: HTMLElement, parent: Menu, fromMouse=false) {
+        if (this.menu.isVisible() && this.menu.owner === item)
+            return;
+        this.menu.hide();
+        if (this.menu.parentElement !== parent)
+            this.menu.connect(parent);
+        this.menu.setOwner(item);
+        // as a submenu, the arrow back towards its parent leaves it too
+        const back = this.menu.sideBeside(item) === 'end' ? 'InlineArrowLeft' : 'InlineArrowRight';
+        this.menu.loop.exitKeys = [ ...RibbonMenu.exitKeys, back ];
+        this.menu.showBeside(item, { withMouse: fromMouse });
+    }
+
+    // back in the ribbon, from being a child of another menu
+    restoreMenu() {
+        if (this.menu.owner === this)
+            return;
+        this.menu.hide();
+        this.menu.connect();
+        this.menu.setOwner(this);
+        this.menu.loop.exitKeys = [ ...RibbonMenu.exitKeys ];
+    }
+
+    // its menu's, as Menu sets them
+    private static exitKeys = [ 'Escape', 'Alt+ArrowUp' ];
+
     positionMenu(fromMouse=false) {
-        let anchor = 'left';
-        let rect = this.getBoundingClientRect();
+        this.restoreMenu();
+
+        // left out of the ribbon, it opens from the More button, and focus
+        // goes back there as it closes
+        const anchor = this.overflowAnchor ?? this;
+        this.menu.loop.exitSelector = new WeakRef(anchor);
+
+        let rect = anchor.getBoundingClientRect();
         let x = rect.left + window.scrollX;
-        let y = rect.top + window.scrollY + this.offsetHeight;
-        if (getComputedStyle(this).direction === 'rtl')
+        let y = rect.top + window.scrollY + anchor.offsetHeight;
+        if (getComputedStyle(anchor).direction === 'rtl')
             x += rect.width;
 
         this.menu.show(x, y, { withMouse: fromMouse });

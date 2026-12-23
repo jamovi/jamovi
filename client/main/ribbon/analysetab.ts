@@ -4,6 +4,7 @@
 import RibbonMenu from './ribbonmenu';
 import RibbonTab, { RibbonItem } from './ribbontab';
 import Placeholder from './placeholder';
+import RibbonOverflow from './ribbonoverflow';
 import interactionManager from '../../common/interactionmanager';
 
 import { Modules } from '../modules';
@@ -19,6 +20,10 @@ export class AnalyseTab extends RibbonTab {
 
         this.modules.on('moduleVisibilityChanged', this._onModuleVisibilityChanged, this);
         this.modules.on('modulesChanged', this.update, this);
+
+        const overflow = new RibbonOverflow(this._ribbon, this._separator);
+        // an analysis chosen from a menu open from the More button
+        this.on('analysisSelected', () => overflow.close());
 
         this.populate();
     }
