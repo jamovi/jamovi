@@ -778,10 +778,19 @@ class Column:
                     if dep.needs_parse:
                         dep.parse_formula()
 
+                if self.is_filter:
+                    # it's only known what these use once they're parsed
+                    for dep in self.dependencies:
+                        if not dep.is_filter and dep.uses_column_formula:
+                            raise ValueError(_("Filters may not reference columns using 'V' or column functions"))
+
                 self.set_data_type(self._node.data_type)
                 self.set_measure_type(self._node.measure_type)
 
         except BaseException as e:
+            if self._node is not None:
+                self._node._remove_node_parent(self)
+                self._node = None
             self._formula_status = FormulaStatus.ERROR
             self._child.formula_message = Messages.create_from(e)
             # import traceback
