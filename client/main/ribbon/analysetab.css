@@ -1,4 +1,63 @@
 
+/* the menus the ribbon has no room for, and the More button listing them
+   (ribbonoverflow.ts) */
+.jmv-ribbon-button.ribbon-overflowed {
+    display: none !important;
+}
+
+/* (more specific than the module icon rule below, which would give it one) */
+.jmv-ribbon-button.jmv-ribbon-more:not(.jmv-context-menu-button) .jmv-ribbon-button-icon {
+    background-image: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* the glyph is taller than the icon's space: it's fitted to it */
+.jmv-ribbon-more .mif-more-horiz {
+    font-size: 28px;
+    line-height: 20px;
+    height: 20px;
+    color: #3E6DA9;
+}
+
+.jmv-ribbon-more-icon {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    margin-inline-end: 12px;
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+
+/* the arrow points right (as a context menu's does, in either direction of
+   text), or left, to where the module's menu opens */
+.jmv-ribbon-more-item .jmv-context-menu-arrow {
+    transform: rotate(180deg);
+}
+
+.jmv-ribbon-more-item .jmv-context-menu-arrow.points-left {
+    transform: none;
+}
+
+.jmv-ribbon-more-item .jmv-context-menu-arrow.first {
+    margin-inline-start: 0px;
+    margin-inline-end: 12px;
+}
+
+/* a module with something new, in the More menu: it pulses as its button
+   in the ribbon does (ribbonmenu.css) */
+.jmv-ribbon-more-item.contains-new {
+    -webkit-animation: pulsate 2s ease-out;
+    -webkit-animation-iteration-count: infinite;
+}
+
+.jmv-ribbon-more-item .description {
+    flex: 1 1 auto;
+    white-space: nowrap;
+}
+
 .modules-menu-item {
     position: sticky !important;
     inset-inline-end: 6px;

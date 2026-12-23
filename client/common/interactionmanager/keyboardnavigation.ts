@@ -155,14 +155,10 @@ export class FocusLoopKeyboardNavigation {
         if (!loopElement)
             return;
 
-        if (loopElement.classList.contains('focus-listener') && loopElement.parentElement) {
-            const upperListener = loopElement.parentElement.closest('.focus-listener');
-            if (upperListener) {
-                loopElement.removeEventListener('keydown', this.keyPressHandler);
-                loopElement.classList.remove('focus-listener');
-                return;
-            }
-        }
+        // inside another loop, the outermost one's listener takes the key. this
+        // one stays, for when its loop is moved out again
+        if (event.currentTarget instanceof HTMLElement && event.currentTarget.parentElement?.closest('.focus-listener'))
+            return;
 
         const loop = this.registry.findLoop(loopElement);
         if (!loop)

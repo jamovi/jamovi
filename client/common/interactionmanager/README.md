@@ -673,6 +673,10 @@ control reserves a key, FocusLoop does not use that key for loop navigation or
 shortcuts. A focusable [role="separator"] reserves ArrowLeft, ArrowRight, Home
 and End, so it can be resized from the keyboard.
 
+A loop inside another's element (a submenu placed in its parent menu) leaves
+these keys to the outermost one. Each keeps its own listener, so a loop can be
+moved in and out of another, as a menu opened from more than one place is.
+
 exitKeys lets keyboard navigation deactivate a loop with source
 "programmatic".
 
