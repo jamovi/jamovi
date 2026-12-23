@@ -854,6 +854,8 @@ class Column:
         def visit_Call(self, node):
             for arg in node.args:
                 self.visit(arg)
+            for kw in node.keywords:  # group_by, say
+                self.visit(kw.value)
 
         def visit_Compare(self, node):
             self.visit(node.left)

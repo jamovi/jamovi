@@ -190,3 +190,5 @@ class Transform:
             # assume that calls to visit_Call are function names
             for arg in node.args:
                 self.visit(arg)
+            for kw in node.keywords:  # group_by, say
+                self.visit(kw.value)
