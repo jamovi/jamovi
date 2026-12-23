@@ -21,6 +21,7 @@ from .compute import Messages
 from .compute import FValues
 from .compute import convert
 from .compute import is_missing
+from .compute.nodes import Call
 
 from .i18n import _
 
@@ -608,6 +609,13 @@ class Column:
         for dep in self.dependencies:
             if dep.needs_recalc:
                 dep.recalc()
+
+        if self._node is not None:
+            # what VMEAN() worked out, say. this depends on the filters, as
+            # well as on its arguments
+            for node in ast.walk(self._node):
+                if isinstance(node, Call):
+                    node.forget()
 
         if start is None:
             start = 0

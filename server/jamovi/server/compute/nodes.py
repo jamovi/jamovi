@@ -443,8 +443,11 @@ class Call(ast.Call, Node):
         return self._cached_value is None
 
     def set_needs_recalc(self):
-        self._cached_value = None
+        self.forget()
         Node.set_needs_recalc(self)
+
+    def forget(self):
+        self._cached_value = None
 
     def _determine_d_m_types(self):
         # determine the data and measure type from the function meta
