@@ -78,15 +78,23 @@
     filter: grayscale(100%) opacity(50%);
 }
 
-@-webkit-keyframes pulsate {
-    0% {background: rgba(199, 216, 242, 0);}
-    50% {background: rgba(199, 216, 242, 1);}
-    100% {background: rgba(199, 216, 242, 0);}
+/* something new: a dot, until the menu is opened, saying what's new as its
+   tooltip: 8px, in a 16px circle to hover */
+.jmv-new-dot {
+    flex: none;
+    box-sizing: content-box;
+    width: 8px;
+    height: 8px;
+    padding: 4px;
+    border-radius: 50%;
+    background-color: #93B4E3;
+    background-clip: content-box;
 }
 
-.jmv-ribbon-button.contains-new {
-    -webkit-animation: pulsate 2s ease-out;
-    -webkit-animation-iteration-count: infinite;
+.jmv-ribbon-button > .jmv-new-dot {
+    position: absolute;
+    top: 0;
+    inset-inline-end: 0;
 }
 
 [focusmode="default"] .jmv-ribbon-button:not([aria-disabled]):not(.maintain-color):hover {
@@ -147,8 +155,18 @@
     font: inherit;
 }
 
-.jmv-ribbon-menu-item.new {
-    background-color: #C7D8F2 ;
+/* a new analysis: a dot at the item's end (after the modules adding to it) */
+.jmv-ribbon-menu-item > .jmv-new-dot {
+    margin-inline-start: auto;
+    margin-inline-end: -4px;
+}
+
+.jmv-ribbon-menu-item > .jmv-ribbon-menu-item-addons + .jmv-new-dot {
+    margin-inline-start: 8px;
+}
+
+.jmv-ribbon-menu-item > .description:has(+ .jmv-new-dot) {
+    padding-inline-end: 12px;
 }
 
 .jmv-analyses-button .jmv-ribbon-button-menu {

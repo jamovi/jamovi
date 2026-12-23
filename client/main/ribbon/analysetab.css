@@ -46,14 +46,20 @@
     margin-inline-end: 12px;
 }
 
-/* a module with something new, in the More menu: it pulses as its button
-   in the ribbon does (ribbonmenu.css) */
-.jmv-ribbon-more-item.contains-new {
-    -webkit-animation: pulsate 2s ease-out;
-    -webkit-animation-iteration-count: infinite;
+/* a module in the More menu */
+.jmv-ribbon-more-item {
+    position: relative;
+}
+
+/* the dot, at the item's end (right, or left in right-to-left) */
+.jmv-ribbon-more-item .description > .jmv-new-dot {
+    margin-inline-start: auto;
 }
 
 .jmv-ribbon-more-item .description {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     flex: 1 1 auto;
     white-space: nowrap;
 }

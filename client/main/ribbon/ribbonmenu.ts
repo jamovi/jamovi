@@ -9,6 +9,65 @@ import AnalyseTab from './analysetab';
 // the (short) names of the modules adding to an analysis
 const addonModules = (item: any): string[] => [ ...new Set<string>((item.addons ?? [ ]).map((addon: any) => addon.ns)) ];
 
+// a new analysis is new for the session its module (or addon) was installed
+// in; the ribbon is rebuilt whenever modules change, so what has been seen
+// (in an opened menu) and used is remembered here, for the session, so it
+// isn't marked again. Each new thing has a key: the analysis, and each module
+// newly adding to it.
+const seenNew = new Set<string>();
+const usedNew = new Set<string>();
+const newKeys = (item: any): string[] => [ `${ item.ns }::${ item.name }`, ...addonModules(item).map(module => `${ item.ns }::${ item.name }+${ module }`) ];
+
+// forgets what's been seen and used of modules no longer installed, so if
+// one is installed again, what it adds is marked new again
+export function forgetUninstalled(installed: Set<string>) {
+    for (const keys of [ seenNew, usedNew ]) {
+        for (const key of [ ...keys ]) {
+            const [ analysis, addon ] = key.split('+');
+            const ns = analysis.split('::')[0];
+            if ( ! installed.has(ns) || (addon !== undefined && ! installed.has(addon)))
+                keys.delete(key);
+        }
+    }
+}
+
+// the analyses of a menu (inside its groups)
+const leaves = (items: any[]): any[] => items.flatMap(item => item.type === 'group' ? leaves(item.items) : [ item ]);
+
+// marks a ribbon button (or a More menu item) as having something new
+// (contains-new), with a dot. null clears it.
+export function markContainsNew(el: HTMLElement, description: string | null, into: HTMLElement = el) {
+    el.classList.toggle('contains-new', description !== null);
+    describeNew(el, description, into);
+}
+
+// a new thing's dot (in into), with what's new as its tooltip, and as what
+// screen readers are told
+function describeNew(el: HTMLElement, description: string | null, into: HTMLElement = el) {
+    let dot = into.querySelector<HTMLElement>(':scope > .jmv-new-dot');
+    if (description !== null) {
+        if (dot === null) {
+            dot = h('span', { class: 'jmv-new-dot', 'aria-hidden': 'true' });
+            into.append(dot);
+        }
+        dot.title = description;
+        el.setAttribute('aria-description', description);
+    }
+    else {
+        dot?.remove();
+        el.removeAttribute('aria-description');
+    }
+}
+
+// what a menu's new analyses have that's new: only addons, or analyses
+// themselves (null if nothing's new)
+export function whatsNew(descriptions: (string | null)[]): string | null {
+    const news = descriptions.filter(d => d !== null);
+    if (news.length === 0)
+        return null;
+    return news.every(d => d === _('New addons')) ? _('New addons') : _('New analyses');
+}
+
 class RibbonMenu extends HTMLElement implements RibbonItem {
     focusId: string;
     title: string;
@@ -53,8 +112,16 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
         }
 
         this.setAttribute('data-name', this.name.toLowerCase());
-        if (containsNew)
-            this.classList.add('contains-new');
+
+        // a new analysis used already isn't new any more, and a menu opened
+        // already has nothing new, unless something's arrived since
+        for (const item of leaves(this.items)) {
+            if (item.new && newKeys(item).every(key => usedNew.has(key)))
+                item.new = false;
+        }
+        this.containsNew = containsNew && this.unseenNew().length > 0;
+        if (this.containsNew)
+            markContainsNew(this, this.newDescription());
         if (right)
             this.classList.add('right');
 
@@ -177,13 +244,39 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
         event.preventDefault();
     }
 
+    // what's new about a new analysis: itself, or only its addons
+    static newItemDescription(item: any): string {
+        const modules = addonModules(item).join(', ');
+        if (modules === '')
+            return _('New analysis');
+        if (item.newModule === false)
+            return _('New addons from {modules}', { modules });
+        return _('New analysis, with addons from {modules}', { modules });
+    }
+
+    // what's new in its menu, for its tooltip: its new analyses, or only
+    // addons to them (null if nothing is)
+    newDescription(): string | null {
+        return whatsNew(this.unseenNew().map(item => addonModules(item).length > 0 && item.newModule === false ? _('New addons') : _('New analyses')));
+    }
+
+    // its new analyses not yet seen in its menu
+    unseenNew(): any[] {
+        return leaves(this.items).filter(item => item.new && newKeys(item).some(key => ! seenNew.has(key)));
+    }
+
     _itemClicked(event) {
         let source = event.currentTarget;
         this._notifySelected(
             source.dataset.name,
             source.dataset.ns,
             source.dataset.rtitle);
-        source.classList.remove('new');
+        if (source.classList.contains('new')) {
+            source.classList.remove('new');
+            describeNew(source, null);
+            for (const key of (source.dataset.newKeys ?? '').split('|'))
+                usedNew.add(key);
+        }
         event.stopPropagation();
     }
 
@@ -218,11 +311,13 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
         // the modules newly adding to the analysis, after its title (while
         // it's marked as new)
         let modules = addonModules(item);
-        if (modules.length > 0) {
-            let addonsDescription = _('With addons from {modules}', { modules: modules.join(', ') });
-            item.el.setAttribute('aria-description', addonsDescription);
-            item.el.append(h('span', { class: 'jmv-ribbon-menu-item-addons', title: addonsDescription, 'aria-hidden': 'true' },
+        if (modules.length > 0)
+            item.el.append(h('span', { class: 'jmv-ribbon-menu-item-addons', 'aria-hidden': 'true' },
                 `+ ${ modules.join(', ') }`));
+
+        if (item.new) {
+            describeNew(item.el, RibbonMenu.newItemDescription(item));
+            item.el.dataset.newKeys = newKeys(item).join('|');
         }
 
         interactionManager.createHoverItem(item.el);
@@ -267,7 +362,9 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
         if ( ! this.menu) {
             this.menu = new Menu(this, 1, { className: 'analysis-menu', exitKeys: [ 'Alt+ArrowUp' ] });
             this.menu.addEventListener('menu-shown', (event) => {
-                this.classList.remove('contains-new');
+                for (const item of this.unseenNew())
+                    newKeys(item).forEach(key => seenNew.add(key));
+                markContainsNew(this, null);
             });
         }
 
@@ -293,11 +390,15 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
             }
         }
 
+        // its contents are replaced, but a new marker's dot is kept
+        const dot = this.querySelector(':scope > .jmv-new-dot');
         while (this.firstChild)
             this.removeChild(this.firstChild);
         this.append(iconElement);
         this.append(labelElement);
         this.append(h('div', { class: 'jmv-ribbon-menu-arrow', style: 'margin: 7px 0 0 0;' }));
+        if (dot !== null)
+            this.append(dot);
 
         if (allHidden) {
             this.classList.add('menu-item-hiding');
