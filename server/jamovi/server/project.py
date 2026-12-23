@@ -129,6 +129,7 @@ class Project:
             yield
 
     def close(self):
+        self._analyses.close()
         for dataset in self._datasets.values():
             dataset.close()
         self._datasets = { }

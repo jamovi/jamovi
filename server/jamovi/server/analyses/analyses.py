@@ -35,6 +35,10 @@ class Analyses:
 
         self.weights_changed = EventHook()
 
+    def close(self):
+        # the modules outlast the project
+        self._modules.remove_listener(self._module_event)
+
     def count(self):
         return len(self._analyses)
 
