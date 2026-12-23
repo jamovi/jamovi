@@ -161,7 +161,7 @@ class ViewController extends EventEmitter {
         let sorted = this.model.isSorted();
 
         ActionHub.get('delRow').set('enabled', selection.top <= dataSetBounds.bottom && ! sorted);
-        ActionHub.get('delVar').set('enabled', selection.left <= dataSetBounds.right);
+        ActionHub.get('delVar').set('enabled', columns.some(column => this._isDeletable(column)));
         ActionHub.get('insertVar').set('enabled', selection.right <= dataSetBounds.right && hasFilters === false);
         ActionHub.get('insertComputed').set('enabled', selection.right <= dataSetBounds.right && hasFilters === false);
         ActionHub.get('insertRecoded').set('enabled',  selection.right <= dataSetBounds.right && hasFilters === false);
@@ -184,6 +184,11 @@ class ViewController extends EventEmitter {
 
     _isSortable(column: Column): boolean {
         return column.columnType !== ColumnType.NONE;
+    }
+
+    _isDeletable(column: Column): boolean {
+        // output columns are removed through the analysis that produces them
+        return column.columnType !== ColumnType.NONE && column.columnType !== ColumnType.OUTPUT;
     }
 
     async setSort(sortKeys: SortKey[]) {
@@ -305,7 +310,7 @@ class ViewController extends EventEmitter {
         };
 
         for (let i = 0; i < columns.length; i++) {
-            if (columns[i].columnType === 'none') {
+            if ( ! this._isDeletable(columns[i])) {
                 columns.splice(i, 1);
                 i -= 1;
             }

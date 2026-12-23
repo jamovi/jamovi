@@ -130,6 +130,15 @@ class DataSetController:
         for column_pb in request.schema.columns:
             if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('INSERT'):
                 n_columns += 1
+            elif column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('REMOVE'):
+                if column_pb.id != 0:
+                    column = self._data.get_column_by_id(column_pb.id)
+                else:
+                    column = self._data[column_pb.index]
+                if column.column_type is ColumnType.OUTPUT:
+                    raise ForbiddenOp(
+                        _('Could not delete columns'),
+                        _('Output variables can only be removed through the analysis that produces them'))
 
         for row_pb in request.rows:
             if row_pb.action == jcoms.DataSetRR.RowData.RowDataAction.Value('INSERT'):
