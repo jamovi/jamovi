@@ -10,6 +10,7 @@ import host from './host';
 import Notify from './notification';
 
 import Analyses, { Analysis } from './analyses';
+import { affectedBy } from './columnreferences';
 import { addonsKey } from '../common/addons';
 import DataSetViewModel from './dataset';
 import OptionsPB from './optionspb';
@@ -1434,67 +1435,38 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
         }
     }
 
+    /**
+     * an analysis is affected by a change to a column whose id its options
+     * hold, or that they resolve to, and by a column taking or giving up a
+     * name one of its references binds by (made, deleted, or renamed to or
+     * from it), as on the server (Instance.update_analyses()). what it uses
+     * after the change isn't enough: a column deleted, or renamed away from
+     * a name a reference was bound by, isn't used any more. an open options
+     * panel is reinitialised then, so it shows each column as it is now.
+     */
     _columnsChanged(event) {
 
         this._dataSetModel.set('edited', true);
+
+        const columns = this._dataSetModel;
+
+        const levelRenames = [];
+        for (let changes of event.changes) {
+            if ( ! changes.deleted && changes.levelsChanged) {
+                const column = columns.getColumnById(changes.id);
+                for (let i = 0; i < changes.levelNameChanges.length; i++)
+                    levelRenames.push({ column: { id: column.id, name: column.name }, oldLabel: changes.levelNameChanges[i].oldLabel, newLabel: changes.levelNameChanges[i].newLabel });
+            }
+        }
 
         for (let analysis of this._analyses) {
             if (analysis.isReady === false)
                 continue;
 
-            let using = analysis.getUsingColumns();
-
-            let columnDataChanged = false;
-            let columnDeleted = false;
-            let columnRenamed = false;
-            let levelsRenamed = false;
-            let columnRenames = [];
-            let levelRenames = [];
-            let columnDeletes = [];
-
-            for (let changes of event.changes) {
-
-                if (changes.deleted) {
-                    if (using.includes(changes.name)) {
-                        columnDeleted = true;
-                        columnDeletes.push(changes.name);
-                    }
-                }
-                else {
-                    let column = this._dataSetModel.getColumnById(changes.id);
-                    if (using.includes(column.name)) {
-                        if (changes.transformChanged ||
-                            changes.parentIdChanged ||
-                            changes.activeChanged ||
-                            changes.columnTypeChanged ||
-                            changes.measureTypeChanged ||
-                            changes.dataTypeChanged ||
-                            changes.levelsChanged ||
-                            changes.formulaChanged ||
-                            changes.dataChanged ||
-                            changes.missingValuesChanged ||
-                            changes.descriptionChanged)
-                        columnDataChanged = true;
-                    }
-                    if (changes.nameChanged && using.includes(changes.oldName)) {
-                        columnRenamed = true;
-                        columnRenames.push({ oldName: changes.oldName, newName: column.name });
-                    }
-                    if (changes.levelsChanged) {
-                        levelsRenamed = changes.levelNameChanges.length > 0;
-                        for (let i = 0; i < changes.levelNameChanges.length; i++)
-                            levelRenames.push({ variable: column.name, oldLabel: changes.levelNameChanges[i].oldLabel, newLabel: changes.levelNameChanges[i].newLabel });
-                    }
-                }
-            }
-
-            if (columnRenamed)
-                analysis.notifyColumnsRenamed(columnRenames);
-
-            if (levelsRenamed)
+            if (levelRenames.length > 0)
                 analysis.notifyLevelsRenamed(levelRenames);
 
-            if (columnDataChanged || columnRenamed || columnDeleted) {
+            if (affectedBy(analysis, event.changes, columns)) {
                 let selectedAnalysis = this.get('selectedAnalysis');
                 if (selectedAnalysis !== null && selectedAnalysis instanceof Analysis && selectedAnalysis.id === analysis.id)
                     this.trigger("change:selectedAnalysis", { changed: { selectedAnalysis: analysis } });

@@ -1,5 +1,108 @@
 'use strict';
 
+import { ColumnReference, ReferencedColumns, nameOf, resolve } from './columnreferences';
+
+/**
+ * A reference to a column, in an option's value: its id, or a name that
+ * didn't resolve to a column (see columnreferences.ts)
+ */
+export type Reference = ColumnReference;
+
+/** Applied to each reference in a value by convertReferences() */
+export type ConvertReference = (reference: Reference) => Reference | null;
+
+/** The names the options panel was given, with the references they were given for */
+export type GivenNames = Map<string, Reference>;
+
+/** An option's definition: from an analysis' .a.yaml */
+type Template = { [property: string]: any };
+
+type Values = { [name: string]: unknown };
+
+function isValues(value: unknown): value is Values {
+    return value !== null && typeof value === 'object' && ! Array.isArray(value);
+}
+
+function isReference(value: unknown): value is Reference {
+    // (globalThis, as this module has a Number of its own)
+    return typeof value === 'string' || globalThis.Number.isInteger(value);
+}
+
+function convertReference(value: unknown, convert: ConvertReference): unknown {
+    // anything else where a reference goes (from a malformed file, say) is
+    // left as it is
+    if (isReference(value))
+        return convert(value);
+    return value;
+}
+
+function convertItems(value: unknown, convertItem: (item: unknown) => unknown): unknown {
+    if ( ! Array.isArray(value))
+        return value;
+    return value.map(convertItem);
+}
+
+function convertPair(pair: unknown, convert: ConvertReference): unknown {
+    if ( ! isValues(pair))
+        return pair;
+    const converted = { ...pair };
+    for (const key of [ 'i1', 'i2' ]) {
+        if (key in pair)
+            converted[key] = convertReference(pair[key], convert);
+    }
+    return converted;
+}
+
+function convertGroup(template: Template, value: unknown, convert: ConvertReference): unknown {
+    if ( ! isValues(value))
+        return value;
+    const converted = { ...value };
+    for (const element of template.elements) {
+        if (element.name in value)
+            converted[element.name] = convertReferences(element, value[element.name], convert);
+    }
+    return converted;
+}
+
+/**
+ * A new value: value, a value of an option of the given template, with
+ * convert() applied to each column reference in it. Anything in value that
+ * isn't a reference is kept, and value is left as it is. The server's
+ * Option.convert_references() is the same, for the same types, and can take
+ * references out as well (nothing here needs to).
+ */
+export function convertReferences(template: Template, value: unknown, convert: ConvertReference): unknown {
+    switch (template.type) {
+        case 'Variable':
+            return convertReference(value, convert);
+        case 'Variables':
+        case 'Term':
+            return convertItems(value, (item) => convertReference(item, convert));
+        case 'Terms':
+            return convertItems(value, (term) => convertItems(term, (item) => convertReference(item, convert)));
+        case 'Pair':
+            return convertPair(value, convert);
+        case 'Pairs':
+            return convertItems(value, (pair) => convertPair(pair, convert));
+        case 'Group':
+            return convertGroup(template, value, convert);
+        case 'Array':
+            return convertItems(value, (item) => convertReferences(template.template, item, convert));
+        default:
+            return value;
+    }
+}
+
+/** The column references in value, a value of an option of the given template */
+export function getReferences(template: Template, value: unknown): Reference[] {
+    const references: Reference[] = [ ];
+    convertReferences(template, value, (reference) => {
+        references.push(reference);
+        return reference;
+    });
+    return references;
+}
+
 class Option<T=any> {
     _value: T;
     _template: { [property: string]: any};
@@ -126,74 +229,23 @@ class Option<T=any> {
     getChild?(key: number | string): Option;
 
     getAssignedColumns() {
-        if (this._isLeaf)
-            return this._onGetAssignedColumns();
-        else {
-            let r = [];
-            for (let i = 0; i < this.children.length; i++) {
-                let child = this.children[i];
-                r = r.concat(child.getAssignedColumns());
-            }
-            r = [...new Set(r)];
-            return r;
-        }
+        return [...new Set(getReferences(this._template, this.getValue()))];
     }
 
-    getAssignedOutputs() {
+    renameLevel(column: LevelColumn, oldLabel: string, newLabel: string, getOption) {
         if (this._isLeaf)
-            return this._onGetAssignedOutputs();
-        else {
-            let r = [];
-            for (let i = 0; i < this.children.length; i++) {
-                let child = this.children[i];
-                r = r.concat(child.getAssignedOutputs());
-            }
-            r = [...new Set(r)];
-            return r;
-        }
-    }
-
-    renameColumn(oldName: string, newName: string) {
-        if (this._isLeaf)
-            this._onRenameColumn(oldName, newName);
+            this._onRenameLevel(column, oldLabel, newLabel, getOption);
         else {
             for (let i = 0; i < this.children.length; i++)
-                this.children[i].renameColumn(oldName, newName);
+                this.children[i].renameLevel(column, oldLabel, newLabel, getOption);
         }
     }
 
-    renameLevel(variable, oldLabel: string, newLabel: string, getOption) {
-        if (this._isLeaf)
-            this._onRenameLevel(variable, oldLabel, newLabel, getOption);
-        else {
-            for (let i = 0; i < this.children.length; i++)
-                this.children[i].renameLevel(variable, oldLabel, newLabel, getOption);
-        }
-    }
-
-    clearColumnUse(columnName: string) {
-        if (this._isLeaf)
-            this._onClearColumnUse(columnName);
-        else {
-            for (let i = 0; i < this.children.length; i++)
-                this.children[i].clearColumnUse(columnName);
-        }
-    }
-
-    _onGetAssignedColumns() {
-        return [];
-    }
-
-    _onGetAssignedOutputs() {
-        return [];
-    }
-
-    _onClearColumnUse(columnName: string) {  };
-
-    _onRenameColumn(oldName: string, newName: string) {  };
-
-    _onRenameLevel(variable, oldLevel, newLevel, getOption) {  };
+    _onRenameLevel(column: LevelColumn, oldLevel, newLevel, getOption) {  };
 }
+
+/** The column whose levels a relabel is of: a Level's column (see Level) */
+export type LevelColumn = { id: number, name: string };
 
 class Integer extends Option<number> {
     constructor(template, value: number) {
@@ -212,232 +264,64 @@ class Level extends Option<string> {
         super(template, value, true);
     }
 
-    override _onRenameLevel(variable, oldLabel: string, newLabel: string, getOption) {
+    override _onRenameLevel(column: LevelColumn, oldLabel: string, newLabel: string, getOption) {
+        // a Level's column is its variable: a binding to a Variable option,
+        // '(dep)', which holds a reference (an id, or a name), or a name the
+        // options panel set (see refLevels in jmv's linreg)
         let linkedVariable = this.getProperty('variable');
         if (linkedVariable) {
-            if (linkedVariable.startsWith('(') && linkedVariable.endsWith(')')) {
+            if (typeof linkedVariable === 'string' && linkedVariable.startsWith('(') && linkedVariable.endsWith(')')) {
                 let binding = linkedVariable.slice(1, -1);
                 linkedVariable = getOption(binding).getValue();
             }
-            if (linkedVariable === variable && this._value === oldLabel)
+            if ((linkedVariable === column.id || linkedVariable === column.name) && this._value === oldLabel)
                 this._value = newLabel;
         }
     }
 }
 
-class Variable extends Option<string> {
-    constructor(template, value: string) {
+class Variable extends Option<Reference> {
+    constructor(template, value: Reference) {
+        super(template, value, true);
+    }
+}
+
+class Variables extends Option<Reference[]> {
+    constructor(template, value: Reference[]) {
+        super(template, value, true);
+    }
+}
+
+/**
+ * An Output's value: whether its columns are wanted, and two lists the
+ * server and jmvcore keep (vars is held as [ ], and the output columns are
+ * the data set's; synced is the engine's). It refers to no column.
+ */
+export type OutputValue = { value: boolean, vars: string[], synced: string[] };
+
+class Output extends Option<OutputValue> {
+    constructor(template, value: OutputValue) {
+        super(template, value, true);
+    }
+}
+
+class Terms extends Option<Reference[][]> {
+    constructor(template, value: Reference[][]) {
+        super(template, value, true);
+    }
+}
+
+class Term extends Option<Reference[]> {
+    constructor(template, value: Reference[]) {
+        super(template, value, true);
+    }
+}
+
+class Pairs extends Option<{i1: Reference, i2: Reference}[]> {
+    constructor(template, value: {i1: Reference, i2: Reference}[]) {
         super(template, value, true);
     }
 
-    override _onClearColumnUse(columnName) {
-        if (this._value === columnName)
-            this._value = null;
-    }
-
-    override _onGetAssignedColumns() {
-        if (this._value !== null)
-            return [ this._value ];
-        else
-            return [];
-    }
-
-    override _onRenameColumn(oldName: string, newName: string) {
-        if (this._value === oldName)
-            this._value = newName;
-    }
-}
-
-class Variables extends Option<string[]> {
-    constructor(template, value: string[]) {
-        super(template, value, true);
-    }
-
-    override _onGetAssignedColumns() {
-        let r = [];
-        if (this._value !== null)
-            r = this._value;
-
-        r = [...new Set(r)];
-        return r;
-    }
-
-    override _onClearColumnUse(columnName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] === columnName) {
-                    this._value.splice(i, 1);
-                    i -= 1;
-                }
-            }
-        }
-    }
-
-    override _onRenameColumn(oldName: string, newName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] === oldName)
-                    this._value[i] = newName;
-            }
-        }
-    }
-}
-
-class Output extends Variable {
-    constructor(template, value: string) {
-        super(template, value);
-    }
-
-    override _onGetAssignedOutputs() {
-        if (this._value !== null)
-            return [ this._value ];
-        else
-            return [];
-    }
-}
-
-class Outputs extends Variables {
-    constructor(template, value: string[]) {
-        super(template, value);
-    }
-
-    override _onGetAssignedOutputs() {
-        let r = [];
-        if (this._value !== null)
-            r = this._value;
-
-        r = [...new Set(r)];
-        return r;
-    }
-}
-
-class Terms extends Option<string[][]> {
-    constructor(template, value: string[][]) {
-        super(template, value, true);
-    }
-
-    override _onGetAssignedColumns() {
-        let t = [];
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] !== null && this._value[i].length > 0)
-                    t = [...new Set(t.concat(this._value[i]))];
-            }
-        }
-        return t;
-    }
-
-    override _onClearColumnUse(columnName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                for (let j = 0; j < this._value[i].length; j++) {
-                    if (this._value[i][j] === columnName) {
-                        this._value.splice(i, 1);
-                        i -= 1;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    override _onRenameColumn(oldName: string, newName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                for (let j = 0; j < this._value[i].length; j++) {
-                    if (this._value[i][j] === oldName)
-                        this._value[i][j] = newName;
-                }
-            }
-        }
-    }
-
-}
-
-class Term extends Option<string[]> {
-    constructor(template, value: string[]) {
-        super(template, value, true);
-    }
-
-    override _onGetAssignedColumns() {
-        let r = [];
-        if (this._value !== null)
-            r = this._value;
-
-        r = [...new Set(r)];
-        return r;
-    }
-
-    override _onClearColumnUse(columnName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] === columnName) {
-                    this._value = null;
-                    return;
-                }
-            }
-        }
-    }
-
-    override _onRenameColumn(oldName: string, newName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] === oldName)
-                    this._value[i] = newName;
-            }
-        }
-    }
-}
-
-class Pairs extends Option<{i1: string, i2: string}[]> {
-    constructor(template, value: {i1: string, i2: string}[]) {
-        super(template, value, true);
-    }
-
-    override _onGetAssignedColumns() {
-        let r: string[] = [];
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] !== null) {
-                    r.push(this._value[i].i1);
-                    r.push(this._value[i].i2);
-                }
-            }
-        }
-
-        r = [...new Set(r)];
-        return r;
-    }
-
-    override _onClearColumnUse(columnName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] !== null) {
-                    if (this._value[i].i1 === columnName)
-                        this._value[i].i1 = null;
-                    if (this._value[i].i2 === columnName)
-                        this._value[i].i2 = null;
-                    if (this._value[i].i1 === null && this._value[i].i2 === null) {
-                        this._value.splice(i, 1);
-                        i -= 1;
-                    }
-                }
-            }
-        }
-    }
-
-    override _onRenameColumn(oldName: string, newName: string) {
-        if (this._value !== null) {
-            for (let i = 0; i < this._value.length; i++) {
-                if (this._value[i] !== null) {
-                    if (this._value[i].i1 === oldName)
-                        this._value[i].i1 = newName;
-                    if (this._value[i].i2 === oldName)
-                        this._value[i].i2 = newName;
-                }
-            }
-        }
-    }
 }
 
 class Group extends Option<{ [name:string]: any }> {
@@ -578,7 +462,6 @@ const OptionTypes = {
     Output: Output,
     Variable: Variable,
     Variables: Variables,
-    Outputs: Outputs,
     Terms: Terms,
     Term: Term,
     Pairs: Pairs,
@@ -621,16 +504,6 @@ export class Options {
         this._changingHandles.push(handle);
     }
 
-    getAssignedOutputs() {
-        let r = [];
-        for (let name in this._options) {
-            let option = this._options[name];
-            r = r.concat(option.getAssignedOutputs());
-        }
-        r = [...new Set(r)];
-        return r;
-    }
-
     getAssignedColumns() {
         let r = [];
         for (let name in this._options) {
@@ -641,29 +514,96 @@ export class Options {
         return r;
     }
 
-    clearColumnUse(columnName) {
+    /** a relabel of a level of column, rewritten into the Level options (a
+     * Level holds a label) */
+    renameLevel(column: LevelColumn, oldLabel: string, newLabel: string) {
         for (let name in this._options) {
             let option = this._options[name];
-            option.clearColumnUse(columnName);
-        }
-    }
-
-    renameColumn(oldName, newName) {
-        for (let name in this._options) {
-            let option = this._options[name];
-            option.renameColumn(oldName, newName);
-        }
-    }
-
-    renameLevel(variable, oldLabel, newLabel) {
-        for (let name in this._options) {
-            let option = this._options[name];
-            option.renameLevel(variable, oldLabel, newLabel, this.getOption);
+            option.renameLevel(column, oldLabel, newLabel, (name: string) => this.getOption(name));
         }
     }
 
     getOption(name) {
         return this._options[name];
+    }
+
+    /**
+     * values, with each reference as a name, for the options panel, whose
+     * module UI scripts read and write names. Each name given for a live
+     * column is added to given, with its id (see fromPanel()). Without
+     * bindsByName (the weights), a reference that doesn't resolve is no
+     * variable.
+     */
+    toPanel(values: Values, columns: ReferencedColumns, given: GivenNames, bindsByName = true): Values {
+        const converted: Values = { };
+        for (const name in values) {
+            const option = this._options[name];
+            if (option === undefined) {
+                converted[name] = values[name];
+                continue;
+            }
+            converted[name] = convertReferences(option._template, values[name], (reference) => {
+                const live = resolve(columns, reference, false);
+                if (live === null && ! bindsByName)
+                    return null;
+                const columnName = nameOf(columns, reference);
+                if (live !== null && columnName !== null)
+                    given.set(columnName, live);
+                return columnName;
+            });
+        }
+        return converted;
+    }
+
+    /**
+     * values from the options panel, with each name as a reference. A name
+     * is matched against the names the panel was given, for ids still live
+     * (so a column renamed since keeps its id), then against the columns
+     * (so a reference bound by name becomes the column's id), then against
+     * the names of the dangling ids in the option's value (so a dangling id
+     * stays itself). A name matching none of these stays a name.
+     *
+     * Names given for columns the options no longer refer to are dropped from
+     * given first. The panel has taken the column out since, so if it sends
+     * the name again, it's for whichever column has it now.
+     */
+    fromPanel(values: Values, columns: ReferencedColumns, given: GivenNames): Values {
+        const held = new Set(this.getAssignedColumns());
+        for (const [ name, id ] of given) {
+            if ( ! held.has(id))
+                given.delete(name);
+        }
+
+        const converted: Values = { };
+        for (const name in values) {
+            const option = this._options[name];
+            if (option === undefined) {
+                converted[name] = values[name];
+                continue;
+            }
+
+            const dangling = new Map<string, number>();
+            for (const reference of getReferences(option._template, option.getValue())) {
+                if (typeof reference === 'number' && resolve(columns, reference, false) === null) {
+                    const retired = columns.getRetiredColumnName(reference);
+                    if (retired !== undefined)
+                        dangling.set(retired, reference);
+                }
+            }
+
+            converted[name] = convertReferences(option._template, values[name], (reference) => {
+                if (typeof reference !== 'string')
+                    return reference;
+                const id = given.get(reference);
+                if (typeof id === 'number' && resolve(columns, id, false) !== null)
+                    return id;
+                const column = columns.getColumnByName(reference);
+                if (column !== undefined)
+                    return column.id;
+                return dangling.get(reference) ?? reference;
+            });
+        }
+        return converted;
     }
 
     setProperty(name, property, key, value) {

@@ -6,6 +6,7 @@ from jamovi.server import jamovi_pb2 as jcoms
 from jamovi.server.options import Options
 from jamovi.server.options import ADDONS_PREFIX
 from jamovi.server.options import addon_prefix
+from jamovi.server.references import Columns
 from jamovi.server.utils.event import EventHook
 
 from .analysis import Analysis
@@ -38,19 +39,20 @@ class Analyses:
         return len(self._analyses)
 
     def _module_event(self, event):
+        rerun = [ ]
+
         if event['type'] == 'moduleUpdated':
             module_name = event['data']['name']
-            ids = [ ]
             for analysis in self._analyses:
                 if analysis.ns == module_name:
-                    ids.append(analysis.id)
-
-            for id in ids:
-                self.recreate(id).rerun()
+                    self.recreate(analysis.id)
+                    rerun.append(analysis)
 
         elif event['type'] == 'addonsChanged':
-            # recreate the analyses whose addons have changed
-            ids = [ ]
+            # the installed modules have been read again. an analysis' module
+            # may have been updated, so each is recreated, but only those
+            # whose module was missing until now, or whose addons have
+            # changed, run again
             for analysis in self._analyses:
                 try:
                     analysis_meta = self._modules.get(analysis.ns).get(analysis.name)
@@ -60,14 +62,20 @@ class Analyses:
                     continue
                 # compared with the addons the analysis tried to load, not
                 # those which loaded; an addon which can't be read would
-                # otherwise have the analysis recreated on every change
+                # otherwise have the analysis run again on every change
                 skipped = [ (s['ns'], s['name'], s['versions']) for s in analysis.skipped_addons ]
-                if (analysis.addon_ids != list(analysis_meta.addons)
-                        or skipped != list(analysis_meta.skipped_addons)):
-                    ids.append(analysis.id)
+                changed = (analysis.load_error
+                           or analysis.addon_ids != list(analysis_meta.addons)
+                           or skipped != list(analysis_meta.skipped_addons))
+                self.recreate(analysis.id)
+                if changed and not analysis.load_error:
+                    rerun.append(analysis)
 
-            for id in ids:
-                self.recreate(id).rerun()
+        for analysis in rerun:
+            # (an analysis with code, from a file, isn't run until the user
+            # allows it)
+            if analysis.enabled:
+                analysis.rerun()
 
     @property
     def project(self):
@@ -221,6 +229,15 @@ class Analyses:
 
         analysis = self._construct_from_pb(analysis_pb, status=Analysis.Status.COMPLETE)
         analysis.state_dropped = True
+        analysis.files_available = files
+
+        # a file holds names: each becomes the id of the column with it, in
+        # the data set just read, or stays a name if no column has it. an
+        # option without a definition (an addon that isn't installed) stays
+        # as it was read
+        columns = Columns.of(self._project.get_dataset())
+        analysis.options.convert_pb(
+            lambda reference: columns.reference(reference) if isinstance(reference, str) else reference)
 
         # files is the set of file ids (see OptionFile) that came with the
         # analysis and are now in the session; anything else the options
@@ -318,11 +335,54 @@ class Analyses:
             return -1
 
     def recreate(self, id):
-        old = self[id]
-        index = self._analyses.index(old)
-        del self[id]
-        analysis = self.create(id, old.name, old.ns, old.options.as_pb(), index)
-        analysis.revision = old.revision
+        """Constructs an analysis' options and addons again, in place, as its
+        module, or an addon's, has been installed, updated or removed. If its
+        definitions can't be read, it's left as it was"""
+
+        analysis = self[id]
+
+        if analysis.ns == 'jmv' and analysis.name in ('empty', 'weights'):
+            # the notes and the weights aren't defined by the module
+            return analysis
+
+        # an option's references can only be told by its definition, so the
+        # options go through names, as they do through a file: to names by
+        # the definitions they had, and to ids again by those they have now.
+        # an option which has lost its definition (its addon was removed) is
+        # left with names, as one read from a file without its addon. a
+        # dangling id stays itself, unless another column has its name
+        columns = Columns.of(self._project.get_dataset())
+        dangling = { }
+
+        def to_name(reference):
+            name = columns.name(reference)
+            if isinstance(reference, int) and columns.resolve(reference, bind=False) is None:
+                dangling[name] = reference
+            return name
+
+        def to_reference(reference):
+            if isinstance(reference, str):
+                reference = columns.reference(reference)
+            return dangling.get(reference, reference)
+
+        options_pb = jcoms.AnalysisOptions()
+        options_pb.CopyFrom(analysis.options.as_pb())
+        analysis.options.convert_pb(to_name, options_pb)
+
+        remade = self._construct(id, analysis.name, analysis.ns, options_pb)
+        if remade.load_error:
+            return analysis
+
+        remade.options.convert_pb(to_reference)
+
+        # an option from a file, with no definition until now, hasn't had the
+        # checks made when the file was opened (see create_from_serial())
+        analysis.files_available = analysis.files.union(analysis.files_available)
+        remade.options.keep_file_ids(analysis.files_available)
+        remade.options.clear_actions()
+
+        analysis.redefine(remade)
+
         return analysis
 
     def rerun(self):

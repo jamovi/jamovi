@@ -304,32 +304,21 @@ export class Analysis {
             this._parent._notifyOptionsChanged(this);
     }
 
-    notifyColumnsRenamed(columnRenames) {
-        for (let i = 0; i < columnRenames.length; i++)
-            this.options.renameColumn(columnRenames[i].oldName, columnRenames[i].newName);
-        this.revision++;
-    }
-
+    /** relabels of levels: { column (its id and name), oldLabel, newLabel } */
     notifyLevelsRenamed(levelRenames) {
         for (let i = 0; i < levelRenames.length; i++)
-            this.options.renameLevel(levelRenames[i].variable, levelRenames[i].oldLabel, levelRenames[i].newLabel);
+            this.options.renameLevel(levelRenames[i].column, levelRenames[i].oldLabel, levelRenames[i].newLabel);
         this.revision++;
     }
 
-    clearColumnUse(columnNames) {
-        for (let i = 0; i < columnNames.length; i++)
-            this.options.clearColumnUse(columnNames[i]);
-        this.revision++;
-        if (this._parent !== null)
-            this._parent._notifyOptionsChanged(this);
+    /** whether the analysis binds by name the references that don't resolve
+     * (see columnreferences.ts). the weights' don't */
+    get bindsByName(): boolean {
+        return ! (this.ns === 'jmv' && this.name === 'weights');
     }
 
     getUsingColumns() {
         return this.options.getAssignedColumns();
-    }
-
-    getUsingOutputs() {
-        return this.options.getAssignedOutputs();
     }
 
     isFirst() {
@@ -576,18 +565,6 @@ class Analyses extends GroupBatchingEventEmittier {
             }
         }
         return -1;
-    }
-
-    getAnalysisUsingOutput(outputName: string): Analysis | null {
-        for (let i = 0; i < this._analyses.length; i++) {
-            let analysis = this._analyses[i];
-            let usingOutputs = analysis.getUsingOutputs();
-            for (let j = 0; j < usingOutputs.length; j++) {
-                if ( (usingOutputs[j] === outputName))
-                    return analysis;
-            }
-        }
-        return null;
     }
 
     _notifyResultsChanged(analysis: Analysis): void {
