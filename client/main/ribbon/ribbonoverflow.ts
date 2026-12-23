@@ -3,7 +3,7 @@
 import Menu from '../../common/menu';
 import { h, rich } from '../../common/htmlelementcreator';
 import interactionManager, { keyTips } from '../../common/interactionmanager';
-import RibbonMenu from './ribbonmenu';
+import RibbonMenu, { markContainsNew, whatsNew } from './ribbonmenu';
 
 // When a tab's menus are wider than the ribbon, the ones at its end are left
 // out, and a More button in their place lists them, each with its menu as a
@@ -142,11 +142,14 @@ export class RibbonOverflow {
         this.mutations.takeRecords();
     }
 
-    // a module's button with something new pulses until its menu is shown
+    // a module's button with something new has a dot until its menu is shown
     // (contains-new, as RibbonMenu does): left out of the ribbon, the More
-    // button pulses for it, and so does its item in the More menu
+    // button has one for it, and so does its item in the More menu
     private markNew() {
-        this.button.classList.toggle('contains-new', this.overflowed.some(menu => menu.classList.contains('contains-new')));
+        const news = this.overflowed.filter(menu => menu.classList.contains('contains-new'));
+        const description = whatsNew(news.map(menu => menu.newDescription()));
+        if (description !== this.button.getAttribute('aria-description'))
+            markContainsNew(this.button, description);
     }
 
     // closes the More menu, and the child menu open from it
@@ -172,7 +175,7 @@ export class RibbonOverflow {
                 icon.style.backgroundImage = getComputedStyle(shown).backgroundImage;
 
             const isNew = menu.classList.contains('contains-new');
-            const item = h('button', { class: `jmv-ribbon-menu-item jmv-ribbon-more-item${ isNew ? ' contains-new' : '' }`, role: 'menuitem', tabindex: '0', 'data-name': menu.name.toLowerCase() },
+            const item = h('button', { class: 'jmv-ribbon-menu-item jmv-ribbon-more-item', role: 'menuitem', tabindex: '0', 'data-name': menu.name.toLowerCase() },
                 icon,
                 h('div', { class: 'description' }, h('div', { }, rich(menu.title))),
                 h('div', { class: 'jmv-context-menu-arrow', 'aria-hidden': 'true' }));
@@ -199,8 +202,10 @@ export class RibbonOverflow {
                 }
             });
             if (isNew) {
+                const description = item.querySelector<HTMLElement>('.description')!;
+                markContainsNew(item, menu.newDescription(), description);
                 menu.menu.addEventListener('menu-shown', () => {
-                    item.classList.remove('contains-new');
+                    markContainsNew(item, null, description);
                     this.markNew();
                 }, { once: true });
             }
