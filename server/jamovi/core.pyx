@@ -312,6 +312,7 @@ cdef extern from "columnw.h":
         void trimUnusedLevels() except +
         const vector[CLevelData] levels() except +
         void setLevels(vector[CLevelData] levels) except +
+        void restoreLevels(const vector[CLevelData] &levels, const vector[int] &rowIndices, const vector[int] &rowValues) except +
         void setMissingValues(vector[CMissingValue] missingValues) except +
         const vector[CMissingValue] missingValues() except +
         void setDPs(int dps) except +
@@ -530,6 +531,9 @@ cdef class Column:
         v = value
         return self._this.getLabel(v).decode('utf-8')
 
+    def get_import_value(self, value):
+        return self._this.getImportValue(value).decode('utf-8')
+
     def get_value_for_label(self, label):
         return self._this.valueForLabel(label.encode('utf-8'))
 
@@ -744,6 +748,29 @@ cdef class Column:
                 new_levels.push_back(CLevelData(ivalue, label, pinned))
 
         self._this.setLevels(new_levels)
+
+    def restore_levels(self, levels, cells=()):
+        """for undo: put back the levels there were, used or not, and the cells
+        which had other values, as (index, value) pairs. the other cells keep
+        the level they have"""
+        cdef vector[CLevelData] old_levels
+        cdef vector[int] indices
+        cdef vector[int] values
+
+        is_text = self.data_type == DataType.TEXT
+        for value, label, import_value, pinned in levels:
+            label = label.encode('utf-8')
+            if is_text:
+                import_value = import_value.encode('utf-8')
+                old_levels.push_back(CLevelData(<const char*>import_value, <const char*>label, <bool>pinned))
+            else:
+                old_levels.push_back(CLevelData(<int>value, <const char*>label, <bool>pinned))
+
+        for index, value in cells:
+            indices.push_back(index)
+            values.push_back(value)
+
+        self._this.restoreLevels(old_levels, indices, values)
 
     def _parse_missing_value(self, missing_value):
         optr = 0

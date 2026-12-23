@@ -203,6 +203,9 @@ class DuckColumn(Column):
     def get_label(self, value: int) -> str:
         raise NotImplementedError
 
+    def get_import_value(self, value: int) -> str:
+        raise NotImplementedError
+
     def get_value_for_label(self, label: str):
         for value, level_label, import_label, _ in self._levels:
             if level_label == label or import_label == label:
@@ -281,6 +284,9 @@ class DuckColumn(Column):
     def set_levels(self, levels):
         # TODO
         pass
+
+    def restore_levels(self, levels, cells=()):
+        raise NotImplementedError
 
     def set_missing_values(self, missing_values):
         # TODO

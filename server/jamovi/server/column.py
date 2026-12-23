@@ -137,10 +137,7 @@ class Column:
         return False
 
     def prep_for_deletion(self):
-        # removes itself as a dependent
-        if self._node is not None:
-            self._node._remove_node_parent(self)
-            self._node = None
+        self._forget_formula()
 
         self._hidden = False
         self._filter_no = -1
@@ -152,7 +149,18 @@ class Column:
         self._node_parents = [ ]
         self._needs_parse = False
         self._needs_recalc = False
+
+    def _forget_formula(self):
+        # removes itself as a dependent
+        if self._node is not None:
+            self._node._remove_node_parent(self)
+            self._node = None
         self._formula_status = FormulaStatus.EMPTY
+
+    def prep_for_emptying(self):
+        """before it's made a column of no type, as it was before being set up"""
+        self._forget_formula()
+        self.formula_message = ''
 
     @property
     def is_filter(self):
@@ -403,6 +411,11 @@ class Column:
             raise RuntimeError('Virtual columns have no labels')
         return self._child.get_label(value)
 
+    def get_import_value(self, value):
+        if self._child is None:
+            raise RuntimeError('Virtual columns have no import values')
+        return self._child.get_import_value(value)
+
     def get_value_for_label(self, label):
         if self._child is not None:
             return self._child.get_value_for_label(label)
@@ -521,6 +534,10 @@ class Column:
             data_type=data_type,
             measure_type=measure_type,
             levels=levels)
+
+    def restore_levels(self, levels, cells=()):
+        assert self._child is not None
+        self._child.restore_levels(levels, cells)
 
     def set_missing_values(self, missing_values):
         if self._child is None:

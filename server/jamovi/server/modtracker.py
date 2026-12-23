@@ -1,10 +1,12 @@
 
 from jamovi.core import ColumnType
 from jamovi.core import DataType
+from jamovi.core import MeasureType
 import math
 import sys
 
 from . import jamovi_pb2 as jcoms
+from .columnrecord import ColumnRecord
 from .utils import runs
 
 
@@ -75,6 +77,7 @@ class ModTracker:
 
     def end_event(self):
         self._log_added_columns()
+        self._compact_column_records()
 
         if self._pos < len(self._history) - 1:
             self._history = self._history[0:(self._pos + 1)]
@@ -154,6 +157,18 @@ class ModTracker:
             return [ ]
         return self._history[self._pos]['cells_in_added_rows']
 
+    @property
+    def columns_altered(self):
+        """what the change begin_undo() is undoing altered of its columns
+        besides the cells it wrote, as ColumnRecords by id. to be read before
+        the undo makes any changes"""
+        if self._pos <= 0:
+            return { }
+        records = self._history[self._pos]['column_records']
+        columns = { column.id: column for column in self._data }
+        return { column_id: record.expand(columns.get(column_id))
+            for column_id, record in records.items() }
+
     def end_undo(self, response):
 
         self._suspend_cell_tracking = False
@@ -195,6 +210,7 @@ class ModTracker:
                     if column_schema is None:
                         column_schema = response.schema.columns.add()
                         self._populate_column_schema(column, column_schema)
+                        self._populate_levels(column, column_schema)
                     else:
                         del column_schema.editedCellRanges[:]
 
@@ -281,6 +297,10 @@ class ModTracker:
 
             insert_pb = self._event.schema.columns.add()
             self._populate_column_schema(column, insert_pb)
+            # the redo types into it anew, which can depend on its type
+            insert_pb.dataType = DataType.NONE.value
+            insert_pb.measureType = MeasureType.NONE.value
+            insert_pb.missingValues[:] = [ ]
             insert_pb.index = index
             insert_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('INSERT')
 
@@ -296,6 +316,7 @@ class ModTracker:
         data['undo'] = inv_event
         data['space_used'] = 0
         data['cells_in_added_rows'] = [ ]
+        data['column_records'] = { }
         changes = { }
         for column in self._data:
             if column.is_virtual:
@@ -341,6 +362,43 @@ class ModTracker:
         if self._active:
             self._logged_space_used += size
 
+    def log_type_change(self, column):
+        """log a change of data or measure type about to be made to a column,
+        whose cells it converts"""
+        if self._active:
+            self._record_column(column)
+            record = self._event_data['column_records'].get(column.id)
+            if record is not None:
+                record.add_cells(column)
+
+    def _record_column(self, column):
+        """record what the column is like, if this is the first the change
+        has altered of it"""
+        records = self._event_data['column_records']
+        if (not column.is_virtual
+                and column.column_type in { ColumnType.DATA, ColumnType.NONE }
+                and column.id not in records):
+            records[column.id] = ColumnRecord(column)
+
+    def _compact_column_records(self):
+        event_data = self._event_data
+        columns = { column.id: column for column in self._data }
+        # the undo removes added rows, and with them any levels only they have
+        in_added_rows = { column_id for column_ids, _, _ in event_data['cells_in_added_rows']
+            for column_id in column_ids }
+
+        records = { }
+        for column_id, record in event_data['column_records'].items():
+            column = columns.get(column_id)
+            if (column is not None
+                    and column_id not in in_added_rows
+                    and record.matches(column)):
+                continue
+            record.compact(column)
+            records[column_id] = record
+            event_data['space_used'] += record.size
+        event_data['column_records'] = records
+
     def log_filters_visible_change(self, oldValue):
         if self._active:
             new_event = self._event_data['undo']
@@ -362,8 +420,10 @@ class ModTracker:
                 key_pb.columnId = column_id
                 key_pb.descending = descending
 
-    def log_column_modification(self, column, modify_pb):
-        if self._active and not column.is_virtual:  # else see _log_added_columns()
+    def log_column_modification(self, column, modify_pb=None):
+        """log a column about to be modified: by modify_pb, or if None, by
+        what's done to another column, which it's a transform of say"""
+        if self._active and self._is_to_log(column):
             new_event = self._event_data['undo']
 
             if new_event.incSchema is not True:
@@ -373,10 +433,21 @@ class ModTracker:
             inv_column_pb = new_event.schema.columns.add()
             self._populate_column_schema(column, inv_column_pb)
             inv_column_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('MODIFY')
+            self._record_column(column)
+
+        if modify_pb is None:
+            return
 
         if self._suspend_cell_tracking is False and column.column_type is ColumnType.NONE:
             if ColumnType(modify_pb.columnType) == ColumnType.DATA:
                 column.cell_tracker.set_cells_as_edited(0, self._data.row_count - 1)
+
+    def _is_to_log(self, column):
+        """whether how the column is now is how it was before the change. it
+        isn't if it's logged already, or if the change added the column, which
+        has a log of its own (see _log_added_columns())"""
+        return (column.id in self._event_data['changes']
+            and not any(column_pb.id == column.id for column_pb in self._event_data['undo'].schema.columns))
 
     def log_transform_deletion(self, transform):
         if self._active:
@@ -414,6 +485,7 @@ class ModTracker:
                 data_block.rowStart = 0
                 data_block.rowCount = column.row_count
                 event_data['space_used'] += self._populate_data(data_block, [ column ])
+                self._record_column(column)
 
     def log_column_insertion(self, column, insert_pb):
         if self._active:
@@ -456,6 +528,9 @@ class ModTracker:
                 data_block.rowIndices[:] = row_indices
                 data_block.rowCount = len(row_indices)
                 event_data['space_used'] += self._populate_data(data_block, columns)
+
+            for column in columns:
+                self._record_column(column)
 
     def log_rows_appended(self, start, end):
         if self._active:
@@ -520,18 +595,16 @@ class ModTracker:
                 data_block.rowCount = block.rowCount
                 columns = [ column for column in self._data.columns_ex_hidden if not column.is_virtual ]
                 event_data['space_used'] += self._populate_data(data_block, columns)
+                for column in columns:
+                    self._record_column(column)
 
         # update cell changed tracker
         if self._suspend_cell_tracking is False:
             row_end = block.rowStart + block.rowCount - 1
-            if block.rowStart < self._data.row_count:
-                if row_end >= self._data.row_count:
-                    row_end = self._data.row_count - 1
+            self._data.row_tracker.log_rows_removed(block.rowStart, row_end)
 
-                self._data.row_tracker.log_rows_removed(block.rowStart, row_end)
-
-                for column in self._data:
-                    column.cell_tracker.remove_rows(block.rowStart, row_end)
+            for column in self._data:
+                column.cell_tracker.remove_rows(block.rowStart, row_end)
 
     def set_cells_as_edited(self, column, row_start, row_end):
         if self._suspend_cell_tracking is False:
@@ -540,7 +613,8 @@ class ModTracker:
     def _populate_data(self, block_pb, columns):
         # undo blocks address data set rows, so they replay correctly
         # whatever the view order at the time, and columns by id, so they do
-        # whatever output columns there are
+        # whatever output columns there are. they have the cells of text
+        # columns by import value, as more than one level can have a label
         if len(block_pb.rowIndices) == 0:
             block_pb.rowIndices[:] = range(block_pb.rowStart, block_pb.rowStart + block_pb.rowCount)
         block_pb.columnIds[:] = [ self.get_history_id(column) for column in columns ]
@@ -578,7 +652,10 @@ class ModTracker:
                         cell.o = jcoms.SpecialValues.Value('MISSING')
                         size += sys.getsizeof(cell.o)
                     else:
-                        value = column[r]
+                        if column.has_levels:
+                            value = column.get_import_value(column.raw(r))
+                        else:
+                            value = column[r]
                         if value == '':
                             cell.o = jcoms.SpecialValues.Value('MISSING')
                             size += sys.getsizeof(cell.o)
@@ -628,10 +705,7 @@ class ModTracker:
         column_schema.autoMeasure = column.auto_measure
         column_schema.missingValues[:] = column.missing_values
 
-        if column.column_type is ColumnType.FILTER:
-            column_schema.width = 78
-        else:
-            column_schema.width = 100
+        column_schema.width = column.width
 
         column_schema.dps = column.dps
         column_schema.formula = column.formula
@@ -645,6 +719,14 @@ class ModTracker:
         column_schema.parentId = column.parent_id
         column_schema.outputAnalysisId = column.output_analysis_id
 
+        if column.cell_tracker.is_edited:
+            for range in column.cell_tracker.edited_cell_ranges:
+                cell_range_pb = column_schema.editedCellRanges.add()
+                cell_range_pb.start = range['start']
+                cell_range_pb.end = range['end']
+
+    def _populate_levels(self, column, column_schema):
+        """for the client. the history has a column's levels in its record"""
         column_schema.hasLevels = True
 
         if column.has_levels:
@@ -655,12 +737,6 @@ class ModTracker:
                 level_pb.importValue = level[2]
                 if len(level) >= 4:
                     level_pb.pinned = level[3]
-
-        if column.cell_tracker.is_edited:
-            for range in column.cell_tracker.edited_cell_ranges:
-                cell_range_pb = column_schema.editedCellRanges.add()
-                cell_range_pb.start = range['start']
-                cell_range_pb.end = range['end']
 
     def _populate_transform_schema(self, transform, transform_schema):
         transform_schema.name = transform.name
