@@ -328,20 +328,8 @@ export class Analysis {
         return ! (this.ns === 'jmv' && this.name === 'weights');
     }
 
-    clearColumnUse(columnNames) {
-        for (let i = 0; i < columnNames.length; i++)
-            this.options.clearColumnUse(columnNames[i]);
-        this.revision++;
-        if (this._parent !== null)
-            this._parent._notifyOptionsChanged(this);
-    }
-
     getUsingColumns() {
         return this.options.getAssignedColumns();
-    }
-
-    getUsingOutputs() {
-        return this.options.getAssignedOutputs();
     }
 
     isFirst() {
@@ -588,18 +576,6 @@ class Analyses extends GroupBatchingEventEmittier {
             }
         }
         return -1;
-    }
-
-    getAnalysisUsingOutput(outputName: string): Analysis | null {
-        for (let i = 0; i < this._analyses.length; i++) {
-            let analysis = this._analyses[i];
-            let usingOutputs = analysis.getUsingOutputs();
-            for (let j = 0; j < usingOutputs.length; j++) {
-                if ( (usingOutputs[j] === outputName))
-                    return analysis;
-            }
-        }
-        return null;
     }
 
     _notifyResultsChanged(analysis: Analysis): void {
