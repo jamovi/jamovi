@@ -22,6 +22,14 @@ html, body {
     overflow: hidden ;
 }
 
+/* what doesn't fit is cut off, but never scrolled to: 'hidden' lets the
+   page be scrolled, by focus or by something brought into view, when the
+   workspace is wider than the window (its panels' minimums are wider than a
+   narrow window), cutting off the ribbon's start and the header */
+body {
+    overflow: clip ;
+}
+
 body {
     font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol";
     font-size: 80%;
