@@ -243,8 +243,13 @@ class Modules:
         self._listeners.remove(listener)
 
     def _notify_listeners(self, event):
+        # the modules have already changed by now, so a listener which fails
+        # doesn't keep the others from being told, or fail the install
         for listener in self._listeners:
-            listener(event)
+            try:
+                listener(event)
+            except Exception as e:
+                log.exception(e)
 
     async def read(self):
         if self._read is False:
