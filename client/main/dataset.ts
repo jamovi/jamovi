@@ -1609,10 +1609,17 @@ class DataSetViewModel extends DataSetModel<DataSetViewModelData & DataSetModelD
         let old = this.attributes.viewport;
         let viewport = Object.assign({}, this.attributes.viewport);
 
+        // the cells of deleted columns go with them. these can be in any order,
+        // and their dIndexes are the ones from before any was deleted
+        let deleted = changes.filter(change => change.deleted && change.dIndex >= old.left && change.dIndex <= old.right);
+        deleted.sort((a, b) => b.dIndex - a.dIndex);
+        for (let change of deleted)
+            this.attributes.cells.splice(change.dIndex - old.left, 1);
+
         for (let change of changes) {
             if (change.deleted) {
                 if (change.dIndex !== -1) {
-                    if (change.dIndex <= old.left) {  // to the left of the view
+                    if (change.dIndex < old.left) {  // to the left of the view
                         viewport.left  -= 1;
                         viewport.right -= 1;
                     }
