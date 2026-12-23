@@ -21,6 +21,17 @@ createOutput <- function(vars=c('a', 'b', 'c'), itemKeys=NULL) {
     output
 }
 
+# what's restored for an output, where the columns were all filled
+savedOutput <- function(output, columns=TRUE) {
+    initProtoBuf()
+    outputsPB <- RProtoBuf_new(jamovi.coms.ResultsOutputs)
+    if (columns) {
+        for (name in output$.__enclos_env__$private$.names)
+            outputsPB$add('outputs', RProtoBuf_new(jamovi.coms.ResultsOutput, name=name, stale=FALSE))
+    }
+    RProtoBuf_new(jamovi.coms.ResultsElement, name='resids', outputs=outputsPB)
+}
+
 test_that('titles and descriptions can be set by key and by index', {
 
     metadata <- function(output) {
@@ -59,4 +70,42 @@ test_that('titles and descriptions can be set by key and by index', {
     output$setTitle('X', key='x')
     output$setDescription('dX', key='x')
     expect_equal(metadata(output), expected)
+})
+
+test_that('only the columns of the variables changed need filling again', {
+
+    filled <- function(output)
+        vapply(c('a', 'b', 'c'), function(key) output$isFilled(key), TRUE, USE.NAMES=FALSE)
+
+    output <- createOutput()
+    output$fromProtoBuf(savedOutput(output), character(), character())
+    expect_equal(filled(output), c(TRUE, TRUE, TRUE))
+
+    output <- createOutput()
+    output$fromProtoBuf(savedOutput(output), character(), 'a')
+    expect_equal(filled(output), c(FALSE, TRUE, TRUE))
+
+    output <- createOutput()
+    output$fromProtoBuf(savedOutput(output), character(), c('a', 'b'))
+    expect_equal(filled(output), c(FALSE, FALSE, TRUE))
+
+    # a variable which isn't one of the output's
+    output <- createOutput()
+    output$fromProtoBuf(savedOutput(output), character(), 'z')
+    expect_equal(filled(output), c(TRUE, TRUE, TRUE))
+})
+
+test_that('columns with several variables in their key need filling again', {
+    keys <- list(c('a', 'b'), c('b', 'c'))
+    output <- createOutput(itemKeys=keys)
+    output$fromProtoBuf(savedOutput(output), character(), 'a')
+    expect_false(output$isFilled(keys[[1]]))
+    expect_true(output$isFilled(keys[[2]]))
+})
+
+test_that('an output without saved columns can be restored', {
+    output <- createOutput()
+    saved <- savedOutput(output, columns=FALSE)
+    expect_error(output$fromProtoBuf(saved, character(), 'a'), NA)
+    expect_false(output$isFilled())
 })
