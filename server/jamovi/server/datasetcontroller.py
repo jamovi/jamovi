@@ -1392,6 +1392,82 @@ class DataSetController:
         start = block['column_start']
         return list(islice(self._data.columns_ex_hidden, start, start + block['column_count']))
 
+    def _check_cells(self, data, replay=False):
+        """raise if any of the cells can't be assigned to their column. this is
+        before anything is changed, so that a refused edit changes nothing"""
+
+        for block in data:
+            col_count = block['column_count']
+
+            if len(block['row_indices']) == 0 or col_count == 0:
+                continue
+
+            columns = self._columns_of_block(block)
+            # any past the last are made for the cells
+            data_col_count = col_count - len(columns)
+
+            for column, values in zip(columns, block['values']):
+
+                if column is None:
+                    continue
+
+                if column.column_type not in { ColumnType.DATA, ColumnType.NONE }:
+                    if col_count == 1:
+                        if column.column_type == ColumnType.COMPUTED:
+                            raise TypeError(_("Cannot assign to computed column '{}'").format(column.name))
+                        elif column.column_type == ColumnType.RECODED:
+                            raise TypeError(_("Cannot assign to recoded column '{}'").format(column.name))
+                        elif column.column_type == ColumnType.FILTER:
+                            raise TypeError(_("Cannot assign to filter column '{}'").format(column.name))
+                    continue  # not assigned to
+
+                data_col_count += 1
+
+                if column.auto_measure:
+                    continue  # skip checks
+
+                if column.data_type == DataType.DECIMAL:
+
+                    # automagically convert euro floats
+                    euro_floats: bool = True
+
+                    for value in values:
+                        if value is None or value == '':
+                            continue
+                        elif isinstance(value, float):
+                            euro_floats = False
+                            break
+                        elif isinstance(value, str):
+                            if not EURO_REGEX.match(value):
+                                euro_floats = False
+                                break
+
+                    for i, value in enumerate(values):
+                        if value is None or value == '':
+                            pass
+                        elif isinstance(value, int) or isinstance(value, float):
+                            pass
+                        elif euro_floats:
+                            # convert euro floats
+                            values[i] = float(value.replace(',', '.'))
+                        else:
+                            raise TypeError(_("Cannot assign non-numeric value to column '{}'").format(column.name))
+
+                elif column.data_type == DataType.INTEGER:
+                    for value in values:
+                        if value is None or value == '':
+                            pass
+                        elif isinstance(value, int):
+                            if not is_int32(value):
+                                raise TypeError(_("Value is too large for column '{}' of type integer").format(column.name))
+                        elif isinstance(value, str) and column.has_levels:
+                            pass  # the label of a level, or of a new one
+                        else:
+                            raise TypeError(_("Cannot assign non-integer value to column '{}'").format(column.name))
+
+            if data_col_count == 0 and not replay:
+                raise TypeError(_("Cannot assign to these columns."))
+
     def _apply_cells(self, request, response, changes, cells, replay=False):
 
         data, bottom_most_row_index, right_most_column_index = cells
@@ -1407,6 +1483,8 @@ class DataSetController:
                         raise ForbiddenOp(
                             _('Could not modify columns'),
                             _('You cannot modify columns that affect filters when filtered rows are hidden'))
+
+        self._check_cells(data, replay)
 
         data_list = []
 
@@ -1452,7 +1530,6 @@ class DataSetController:
             if len(row_indices) == 0 or col_count == 0:
                 continue
 
-            data_col_count = 0
             for i, column in enumerate(self._columns_of_block(block)):
 
                 if column is None:
@@ -1460,62 +1537,6 @@ class DataSetController:
 
                 if column.is_virtual is False and column.column_type not in { ColumnType.COMPUTED, ColumnType.RECODED, ColumnType.FILTER, ColumnType.OUTPUT }:
                     data_list.append({ 'column': column, 'row_indices': row_indices, 'values': block['values'][i] })
-
-                if column.column_type == ColumnType.DATA or column.column_type == ColumnType.NONE:
-                    data_col_count += 1
-
-                if col_count == 1:
-                    if column.column_type == ColumnType.COMPUTED:
-                        raise TypeError(_("Cannot assign to computed column '{}'").format(column.name))
-                    elif column.column_type == ColumnType.RECODED:
-                        raise TypeError(_("Cannot assign to recoded column '{}'").format(column.name))
-                    elif column.column_type == ColumnType.FILTER:
-                        raise TypeError(_("Cannot assign to filter column '{}'").format(column.name))
-
-                if column.auto_measure:
-                    continue  # skip checks
-
-                values = block['values'][i]
-
-                if column.data_type == DataType.DECIMAL:
-
-                    # automagically convert euro floats
-                    euro_floats: bool = True
-
-                    for value in values:
-                        if value is None or value == '':
-                            continue
-                        elif isinstance(value, float):
-                            euro_floats = False
-                            break
-                        elif isinstance(value, str):
-                            if not EURO_REGEX.match(value):
-                                euro_floats = False
-                                break
-
-                    for i, value in enumerate(values):
-                        if value is None or value == '':
-                            pass
-                        elif isinstance(value, int) or isinstance(value, float):
-                            pass
-                        elif euro_floats:
-                            # convert euro floats
-                            values[i] = float(value.replace(',', '.'))
-                        else:
-                            raise TypeError(_("Cannot assign non-numeric value to column '{}'").format(column.name))
-
-                elif column.data_type == DataType.INTEGER:
-                    for value in values:
-                        if value is None or value == '':
-                            pass
-                        elif not isinstance(value, int):
-                            if column.measure_type == MeasureType.CONTINUOUS:
-                                raise TypeError(_("Cannot assign non-integer value to column '{}'").format(column.name))
-                        elif not is_int32(value):
-                            raise TypeError(_("Value is too large for column '{}' of type integer").format(column.name))
-
-            if col_count > 0 and data_col_count == 0 and not replay:
-                raise TypeError(_("Cannot assign to these columns."))
 
         if bottom_most_row_index >= self._data.row_count:
             self._mod_tracker.log_rows_appended(self._data.row_count, bottom_most_row_index)
