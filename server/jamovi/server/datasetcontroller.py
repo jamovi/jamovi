@@ -459,25 +459,11 @@ class DataSetController:
         if filter_inserted:
             self._data.update_filter_names()
 
-        # see if we can clear errors in other transforms
-        # as a result of the new column(s)
-        for trans in self._data.transforms:
-            if trans.in_error:  # broken
-                trans.parse_formula()
-                if not trans.in_error:  # fixed
-                    to_calc.update(trans.dependents)
-                    changes['transforms'].add(trans)
-
-        # see if we can clear errors in other columns
-        for column in self._data:
-            message = column.formula_message
-            if message != '':
-                column.set_needs_parse()
-                column.parse_formula()
-                if column.formula_message != message:
-                    fixed = { column, *column.dependents }
-                    to_calc.update(fixed)
-                    filters_changed = filters_changed or any(x.is_filter for x in fixed)
+        # before those inserted are parsed: if a formula put back by an undo
+        # was in error for being circular, it's to be that one again
+        affected = self._recheck_errors(changes['transforms'])
+        to_calc.update(affected)
+        filters_changed = filters_changed or any(column.is_filter for column in affected)
 
         if filters_changed:
             # the filters after it build on it, and other columns can use only
@@ -1026,29 +1012,13 @@ class DataSetController:
             dependents.update(column.dependents)
         reparse.update(dependents)
 
-        # see if we can clear errors in other transforms
-        # maybe something has changed as a result of a column
-        # being renamed
-        for trans in self._data.transforms:
-            if trans in trans_changed:  # skip ones already processed
-                continue
-            if trans.in_error:  # broken
-                trans.parse_formula()
-                if not trans.in_error:  # fixed
-                    reparse.update(trans.dependents)
-                    trans_changed.add(trans)
-
-        # see if we can clear errors in other columns
-        for column in self._data:
-            if column.formula_message != '' and column.column_type is not ColumnType.OUTPUT:
-                reparse.add(column)
-
         for column in reparse:
             column.set_needs_parse()
         for column in reparse:
             column.parse_formula()
 
         recalc.update(reparse)
+        recalc.update(self._recheck_errors(trans_changed))
 
         dependents = set()
         for column in recalc:
@@ -1542,8 +1512,6 @@ class DataSetController:
             self._mod_tracker.log_rows_appended(self._data.row_count, bottom_most_row_index)
             self._data.set_row_count(bottom_most_row_index + 1)
 
-        filter_changed = False
-
         for data_item in data_list:
             column = data_item['column']
             indices_map = data_item['row_indices']
@@ -1676,9 +1644,17 @@ class DataSetController:
             recalc.update(dependents)
             cols_changed.update(dependents)
 
-            for dep in dependents:
-                if dep.is_filter:
-                    filter_changed = True
+        for column in reparse:
+            column.set_needs_parse()
+        for column in reparse:
+            column.parse_formula()
+
+        # formulas can refer to the columns this has made
+        affected = self._recheck_errors(changes['transforms'])
+        recalc.update(affected)
+        cols_changed.update(affected)
+
+        filter_changed = any(column.is_filter for column in recalc)
 
         if filter_changed:
             dependents = self._dependents_of_filters()
@@ -1699,11 +1675,6 @@ class DataSetController:
         else:
             # sort ascending (the client doesn't like them out of order)
             cols_changed = sorted(cols_changed, key=lambda x: x.index)
-
-        for column in reparse:
-            column.set_needs_parse()
-        for column in reparse:
-            column.parse_formula()
 
         # left to right, so filters are calculated before what's filtered
         recalc = sorted(recalc, key=lambda x: x.index)
