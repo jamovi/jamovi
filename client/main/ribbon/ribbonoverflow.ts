@@ -2,7 +2,7 @@
 
 import Menu from '../../common/menu';
 import { h, rich } from '../../common/htmlelementcreator';
-import interactionManager from '../../common/interactionmanager';
+import interactionManager, { keyTips } from '../../common/interactionmanager';
 import RibbonMenu from './ribbonmenu';
 
 // When a tab's menus are wider than the ribbon, the ones at its end are left
@@ -19,7 +19,7 @@ export class RibbonOverflow {
     // the space the ribbon is in, watched as it resizes
     private body: HTMLElement | null = null;
 
-    constructor(private ribbon: HTMLElement, private separator: HTMLElement) {
+    constructor(private ribbon: HTMLElement, private separator: HTMLElement, keyTipPath: string) {
         const labelId = interactionManager.nextAriaId('label');
         this.button = h('div', {
                 class: 'jmv-ribbon-button jmv-analyses-button jmv-ribbon-more ribbon-overflowed',
@@ -55,6 +55,8 @@ export class RibbonOverflow {
                 event.preventDefault();
             }
         });
+        // (the KeyTip of a module left out doesn't work, as it isn't shown)
+        keyTips.register(this.button, { key: 'M', path: keyTipPath, action: () => this.toggle(false) });
 
         // the window resizing, the tab's menus being made again, or a
         // module's menu being hidden or shown. the ribbon's own width stops
@@ -106,10 +108,8 @@ export class RibbonOverflow {
             el instanceof RibbonMenu && ! el.classList.contains('menu-item-hiding'));
 
         // everything back, to measure
-        for (const menu of menus) {
+        for (const menu of menus)
             menu.classList.remove('ribbon-overflowed');
-            menu.overflowAnchor = null;
-        }
         this.button.classList.add('ribbon-overflowed');
         const before = this.overflowed;
         this.overflowed = [ ];
@@ -118,7 +118,6 @@ export class RibbonOverflow {
             this.button.classList.remove('ribbon-overflowed');
             for (let i = menus.length - 1; i > 0 && body.scrollWidth > body.clientWidth; i--) {
                 menus[i].classList.add('ribbon-overflowed');
-                menus[i].overflowAnchor = this.button;
                 this.overflowed.unshift(menus[i]);
             }
         }

@@ -21,7 +21,7 @@ export class AnalyseTab extends RibbonTab {
         this.modules.on('moduleVisibilityChanged', this._onModuleVisibilityChanged, this);
         this.modules.on('modulesChanged', this.update, this);
 
-        const overflow = new RibbonOverflow(this._ribbon, this._separator);
+        const overflow = new RibbonOverflow(this._ribbon, this._separator, this.keyTipPath);
         // an analysis chosen from a menu open from the More button
         this.on('analysisSelected', () => overflow.close());
 

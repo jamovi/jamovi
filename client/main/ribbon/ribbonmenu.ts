@@ -22,9 +22,6 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
     parent: AnalyseTab;
     hidden: boolean = false;
     iconUrl: string | undefined;
-    // while the ribbon has no room for it: the More button it's opened from
-    // (see RibbonOverflow)
-    overflowAnchor: HTMLElement | null = null;
 
     constructor(title:string, name:string, keyTipKey:string, items: any[], right: boolean, containsNew: boolean, iconUrl?: string) {
         super();
@@ -347,15 +344,10 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
     positionMenu(fromMouse=false) {
         this.restoreMenu();
 
-        // left out of the ribbon, it opens from the More button, and focus
-        // goes back there as it closes
-        const anchor = this.overflowAnchor ?? this;
-        this.menu.loop.exitSelector = new WeakRef(anchor);
-
-        let rect = anchor.getBoundingClientRect();
+        let rect = this.getBoundingClientRect();
         let x = rect.left + window.scrollX;
-        let y = rect.top + window.scrollY + anchor.offsetHeight;
-        if (getComputedStyle(anchor).direction === 'rtl')
+        let y = rect.top + window.scrollY + this.offsetHeight;
+        if (getComputedStyle(this).direction === 'rtl')
             x += rect.width;
 
         this.menu.show(x, y, { withMouse: fromMouse });
