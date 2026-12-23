@@ -81,7 +81,7 @@ export class VariablesListBox extends SelectableOptionListControl<VariablesListB
                     return props;
             }
         }
-        else if (optType === "Variable" || optType === "Variables" || optType === "Pair" || optType === "Pairs" || optType === 'Output' || optType === 'Outputs')
+        else if (optType === "Variable" || optType === "Variables" || optType === "Pair" || optType === "Pairs" || optType === 'Output')
             return properties;
 
         return null;

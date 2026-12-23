@@ -72,6 +72,8 @@ class DataSetModel:
     _store: Store | None
     _id: int
     _name: str
+    _retired_columns: dict[int, str]
+    _output_column_ids: dict[tuple[int, str, str], int]
     _filters_visible: bool
     _is_edited: bool = False
     _perms: Permissions
@@ -94,6 +96,12 @@ class DataSetModel:
         self._store = None
         self._id = 0
         self._name = ''
+        # a column's id is never another column's in a session, so that
+        # whatever holds one can't come to mean another column. a column that
+        # comes back (by an undo, say) comes back with its own
+        self._retired_columns = { }  # see retired_columns
+        self._newly_retired = [ ]  # see take_newly_retired()
+        self._output_column_ids = { }  # see keep_output_column_id()
         self._filters_visible = True
         self._sort_keys = [ ]
         self._search = None  # only for this session; not saved, nor undoable
@@ -143,6 +151,37 @@ class DataSetModel:
     @id.setter
     def id(self, id: int):
         self._id = id
+
+    @property
+    def retired_columns(self) -> dict[int, str]:
+        """The columns which have gone in this session: their names when they
+        went, by id. A column which comes back (by an undo, say) is taken
+        out."""
+        return dict(self._retired_columns)
+
+    def keep_output_column_id(self, column: Column):
+        """Keep the id of an output column its analysis has stopped producing,
+        to give it back if the analysis produces it again (see
+        find_output_column_id()), so whatever holds it means that column
+        still."""
+        key = (column.output_analysis_id, column.output_option_name, column.output_name)
+        self._output_column_ids[key] = column.id
+
+    def find_output_column_id(self, analysis_id: int, option_name: str, output_name: str) -> int:
+        """The id an output column had when its analysis stopped producing it,
+        or 0 (see keep_output_column_id())"""
+        id = self._output_column_ids.get((analysis_id, option_name, output_name), 0)
+        if any(column.id == id for column in self):
+            return 0
+        return id
+
+    def take_newly_retired(self) -> dict[int, str]:
+        """The columns retired since this was last called which are still
+        retired, with their names, by id (see retired_columns): for clients,
+        with the change that retired them"""
+        newly = { id: self._retired_columns[id] for id in self._newly_retired if id in self._retired_columns }
+        self._newly_retired.clear()
+        return newly
 
     @property
     def name(self) -> str:
@@ -507,6 +546,7 @@ class DataSetModel:
 
         column = self._dataset.append_column(name, import_name)
         column.id = use_id
+        self._retired_columns.pop(use_id, None)
 
         if use_id == self._next_id:
             self._next_id += 1
@@ -569,6 +609,7 @@ class DataSetModel:
         ins = self._dataset.insert_column(index, name, import_name)
         ins.auto_measure = True
         ins.id = use_id
+        self._retired_columns.pop(use_id, None)  # back, by an undo say
         if use_id == self._next_id:
             self._next_id += 1
 
@@ -617,6 +658,9 @@ class DataSetModel:
         self.invalidate_view_order(rebuild=False)
 
     def delete_columns(self, start, end):
+        for column in self._columns[start:end + 1]:
+            self._retired_columns[column.id] = column.name
+            self._newly_retired.append(column.id)
         self._dataset.delete_columns(start, end)
         del self._columns[start:end + 1]
 
@@ -924,13 +968,17 @@ class DataSetModel:
 
     @property
     def weights_name(self):
+        # the weights column's name, or None if there are no weights. with the
+        # weights column deleted, the data is unweighted until it's back (by
+        # an undo, say), with its id
         weights_id = self.weights
         if weights_id == 0:
             return None
         try:
-            return self.get_column_by_id(weights_id).name
+            column = self.get_column_by_id(weights_id)
         except KeyError:
             return None
+        return column.name
 
     def set_weights_by_name(self, name):
         if name is None:

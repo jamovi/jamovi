@@ -609,7 +609,7 @@ def read(project, path, prog_cb, **kwargs):
                 # must be written without the state (see create_from_serial())
                 extracted_path = zip.extract(entry, project.instance_path)
                 with open(extracted_path, 'wb') as file:
-                    file.write(analysis.results.SerializeToString())
+                    file.write(analysis.results_for_engine())
             elif is_resource.match(entry.filename):
                 zip.extract(entry, project.instance_path)
 
