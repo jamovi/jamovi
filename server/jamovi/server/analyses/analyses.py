@@ -372,6 +372,10 @@ class Analyses:
             listener(analysis)
 
     def _notify_output_received(self, analysis, output):
+        # results still arrive for an analysis deleted while it was running,
+        # and its output columns were deleted with it
+        if analysis not in self._analyses:
+            return
         for listener in self._output_received_listeners:
             listener(analysis, output)
 
