@@ -1,7 +1,7 @@
 
 'use strict';
 
-import RibbonMenu from './ribbonmenu';
+import RibbonMenu, { forgetUninstalled } from './ribbonmenu';
 import RibbonTab, { RibbonItem } from './ribbontab';
 import Placeholder from './placeholder';
 import RibbonOverflow from './ribbonoverflow';
@@ -57,6 +57,7 @@ export class AnalyseTab extends RibbonTab {
             return this.buttons;
 
         let modules = this.modules.get('modules');
+        forgetUninstalled(new Set((modules ?? [ ]).map(module => module.name)));
 
         // the modules new to this session; an analysis is new when its module
         // is, or when one of its addons' modules is
@@ -92,6 +93,7 @@ export class AnalyseTab extends RibbonTab {
                     subtitle: _translate(analysis.menuSubtitle),
                     moduleName: module.name,
                     new: isNew,
+                    newModule: module.new,
                     hidden: module.visible === false,
                     resultsTitle: analysis.title,
                     addons: newAddons

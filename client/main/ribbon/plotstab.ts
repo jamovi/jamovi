@@ -1,7 +1,7 @@
 
 'use strict';
 
-import RibbonMenu from './ribbonmenu';
+import RibbonMenu, { forgetUninstalled } from './ribbonmenu';
 import RibbonTab, { RibbonItem } from './ribbontab';
 import Placeholder from './placeholder';
 import RibbonButton from './ribbonbutton';
@@ -58,6 +58,7 @@ class PlotsTab extends RibbonTab {
             return this.buttons;
 
         let modules = this.modules.get('modules');
+        forgetUninstalled(new Set((modules ?? [ ]).map(module => module.name)));
 
         let menus = { };
         let lastSub = null;
