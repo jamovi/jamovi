@@ -23,6 +23,7 @@ class ModTracker:
         self._suspend_cell_tracking = False
         self._event_data = None
         self._event = None
+        self._event_outputs = [ ]
         self._logged_space_used = 0
 
     def clear(self):
@@ -34,6 +35,7 @@ class ModTracker:
         self._suspend_cell_tracking = False
         self._event_data = None
         self._event = None
+        self._event_outputs = [ ]
         self._logged_space_used = 0
 
     @property
@@ -63,6 +65,7 @@ class ModTracker:
     def begin_event(self, event):
         self._active = True
         self._event = event
+        self._event_outputs = self._output_indices()
         self._logged_space_used = 0
 
         self._create_undo_event_data(event)
@@ -71,6 +74,8 @@ class ModTracker:
         return sys.getsizeof(obj)
 
     def end_event(self):
+        self._log_added_columns()
+
         if self._pos < len(self._history) - 1:
             self._history = self._history[0:(self._pos + 1)]
 
@@ -82,6 +87,9 @@ class ModTracker:
         else:
             event_data = self._history[len(self._history) - 1]
             event_data['redo'] = self._event
+
+        event_data['redo_outputs'] = self._event_outputs
+        self._event_data['undo_outputs'] = self._output_indices()
 
         self._history.append(self._event_data)
         self._pos = self._pos + 1
@@ -130,16 +138,18 @@ class ModTracker:
 
         self._suspend_cell_tracking = True
 
-        inv_event = self._history[self._pos]['undo']
+        state = self._history[self._pos]
+        inv_event = state['undo']
+        state['undo_outputs'] = self._update_insertions(inv_event, state['undo_outputs'])
 
         return inv_event
 
     @property
     def cells_in_added_rows(self):
         """the cells written by the change begin_undo() is undoing, in the
-        rows the change added: (column_start, column_count, row_start,
-        row_count), in visible columns and data set rows. its undo removes
-        these rows rather than restoring the cells, so they aren't in it"""
+        rows the change added: (column_ids, row_start, row_count), in data
+        set rows. its undo removes these rows rather than restoring the
+        cells, so they aren't in it"""
         if self._pos <= 0:
             return [ ]
         return self._history[self._pos]['cells_in_added_rows']
@@ -203,9 +213,76 @@ class ModTracker:
         if self._pos == (len(self._history) - 1):
             return self._blank_event
 
-        event = self._history[self._pos]['redo']
+        state = self._history[self._pos]
+        event = state['redo']
+        state['redo_outputs'] = self._update_insertions(event, state['redo_outputs'])
         self._pos = self._pos + 1
         return event
+
+    # analyses add and remove output columns outside of the undo history, so
+    # when a change is undone or redone, the columns can be at other indices
+    # than they were at when it was made. so the history refers to columns by
+    # id, and keeps where the output columns were for the columns it inserts,
+    # which have only an index
+
+    def get_history_id(self, column):
+        """what the history refers to a column by: its id or, as an empty
+        (virtual) column is only a place after the data, -1 for the first of
+        these, -2 for the second, and so on (see DataBlock.columnIds). an undo
+        has no cells to write to these, but it reports the ones it emptied, as
+        the client selects what it reports"""
+        if column.is_virtual:
+            return self._data.column_count - column.index - 1
+        return column.id
+
+    def _output_indices(self):
+        return [ column.index for column in self._data if column.is_analysis_output ]
+
+    def _update_insertions(self, event, output_indices):
+        """update the indices of the columns an undo or a redo inserts, from
+        when the output columns were at output_indices, to go between the same
+        columns now. returns where the output columns are now"""
+        others = [ column.index for column in self._data if not column.is_analysis_output ]
+        for column_pb in event.schema.columns:
+            if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('INSERT'):
+                n_before = column_pb.index - sum(index < column_pb.index for index in output_indices)
+                first = others[n_before - 1] + 1 if n_before > 0 else 0
+                last = others[n_before]
+                # where there are output columns between the two, either side
+                # of them will do, so it's left on the side it was
+                column_pb.index = min(max(column_pb.index, first), last)
+        return self._output_indices()
+
+    def _log_added_columns(self):
+        """log the columns the change added: the ones it inserted, and the
+        virtual ones it made real (typing into one does, and makes those before
+        it real too). its undo removes them all, and its redo inserts them all,
+        with the ids and the names they have"""
+        insertions = { column_pb.id: column_pb for column_pb in self._event.schema.columns
+            if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('INSERT') }
+        ids_before = self._event_data['changes']
+        added = [ column for column in self._data if not column.is_virtual and column.id not in ids_before ]
+        # where the virtual columns began, before it added any
+        index = self._data.column_count - len(added)
+
+        for column in added:
+            if column.id in insertions:
+                insertions[column.id].name = column.name
+                continue  # and see log_column_insertion()
+
+            for event in (self._event_data['undo'], self._event):
+                if event.incSchema is not True:
+                    event.schema.filtersVisible = self._data._filters_visible
+                    event.incSchema = True
+
+            remove_pb = self._event_data['undo'].schema.columns.add()
+            remove_pb.id = column.id
+            remove_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('REMOVE')
+
+            insert_pb = self._event.schema.columns.add()
+            self._populate_column_schema(column, insert_pb)
+            insert_pb.index = index
+            insert_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('INSERT')
 
     def _create_undo_event_data(self, event):
         data = { }
@@ -286,7 +363,7 @@ class ModTracker:
                 key_pb.descending = descending
 
     def log_column_modification(self, column, modify_pb):
-        if self._active:
+        if self._active and not column.is_virtual:  # else see _log_added_columns()
             new_event = self._event_data['undo']
 
             if new_event.incSchema is not True:
@@ -336,9 +413,7 @@ class ModTracker:
                 data_block = new_event.data.add()
                 data_block.rowStart = 0
                 data_block.rowCount = column.row_count
-                data_block.columnStart = self._data.index_to_visible_index(column.index)
-                data_block.columnCount = 1
-                event_data['space_used'] += self._populate_data(data_block)
+                event_data['space_used'] += self._populate_data(data_block, [ column ])
 
     def log_column_insertion(self, column, insert_pb):
         if self._active:
@@ -357,50 +432,30 @@ class ModTracker:
         if self._suspend_cell_tracking is False and ColumnType(insert_pb.columnType) == ColumnType.DATA:
             column.cell_tracker.set_cells_as_edited(0, self._data.row_count - 1)
 
-    def log_column_realisation(self, column):
-        if self._active:
-            new_event = self._event_data['undo']
-
-            if new_event.incSchema is not True:
-                new_event.schema.filtersVisible = self._data._filters_visible
-
-            new_event.incSchema = True
-            inv_column_pb = new_event.schema.columns.add()
-            inv_column_pb.id = column.id
-            inv_column_pb.columnType = ColumnType.NONE.value
-            inv_column_pb.name = ''
-            inv_column_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('MODIFY')
-
-        if self._suspend_cell_tracking is False:
-            column.cell_tracker.set_cells_as_edited(0, self._data.row_count - 1)
-
-    def log_data_write(self, column_start, column_count, row_indices):
+    def log_data_write(self, columns, row_indices):
         """log the cells about to be written; row_indices are data set rows"""
         if self._active:
             event_data = self._event_data
             new_event = event_data['undo']
 
             new_event.incData = True
-            v_count = self._data.visible_column_count
             r_count = self._data.row_count
-            if column_start >= v_count:
+            if len(columns) == 0:
                 return
-            column_count = min(column_count, v_count - column_start)
 
             # rows past the end are added by this write, so its undo
             # removes them rather than writing to them
+            column_ids = [ self.get_history_id(column) for column in columns ]
             added = runs(index for index in row_indices if index >= r_count)
             for row_start, row_count in added:
-                event_data['cells_in_added_rows'].append((column_start, column_count, row_start, row_count))
+                event_data['cells_in_added_rows'].append((column_ids, row_start, row_count))
 
             row_indices = [ index for index in row_indices if index < r_count ]
             if len(row_indices) > 0:
                 data_block = new_event.data.add()
                 data_block.rowIndices[:] = row_indices
                 data_block.rowCount = len(row_indices)
-                data_block.columnStart = column_start
-                data_block.columnCount = column_count
-                event_data['space_used'] += self._populate_data(data_block)
+                event_data['space_used'] += self._populate_data(data_block, columns)
 
     def log_rows_appended(self, start, end):
         if self._active:
@@ -463,9 +518,8 @@ class ModTracker:
                 data_block = new_event.data.add()
                 data_block.rowStart = block.rowStart
                 data_block.rowCount = block.rowCount
-                data_block.columnStart = 0
-                data_block.columnCount = self._data.visible_real_column_count
-                event_data['space_used'] += self._populate_data(data_block)
+                columns = [ column for column in self._data.columns_ex_hidden if not column.is_virtual ]
+                event_data['space_used'] += self._populate_data(data_block, columns)
 
         # update cell changed tracker
         if self._suspend_cell_tracking is False:
@@ -483,30 +537,21 @@ class ModTracker:
         if self._suspend_cell_tracking is False:
             column.cell_tracker.set_cells_as_edited(row_start, row_end)
 
-    def _populate_data(self, block_pb):
+    def _populate_data(self, block_pb, columns):
         # undo blocks address data set rows, so they replay correctly
-        # whatever the view order at the time
+        # whatever the view order at the time, and columns by id, so they do
+        # whatever output columns there are
         if len(block_pb.rowIndices) == 0:
             block_pb.rowIndices[:] = range(block_pb.rowStart, block_pb.rowStart + block_pb.rowCount)
-        col_start = block_pb.columnStart
+        block_pb.columnIds[:] = [ self.get_history_id(column) for column in columns ]
+        block_pb.columnCount = len(columns)
         row_indices = block_pb.rowIndices
-        col_count = block_pb.columnCount
-        base_index = 0
-        search_index = col_start
         is_clear = True
         size = 0
         end_redo = False
-        for cc in range(col_count):
+        for column in columns:
             if end_redo:
                 break
-
-            column = self._data.get_column(search_index, base_index, True)
-
-            if column is None:
-                break
-
-            base_index = column.index + 1
-            search_index = 0
 
             if column.data_type == DataType.DECIMAL:
                 for r in row_indices:
