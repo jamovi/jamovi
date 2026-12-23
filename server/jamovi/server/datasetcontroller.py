@@ -134,7 +134,7 @@ class DataSetController:
                     column = self._data.get_column_by_id(column_pb.id)
                 else:
                     column = self._data[column_pb.index]
-                if column.column_type is ColumnType.OUTPUT:
+                if column.is_analysis_output:
                     raise ForbiddenOp(
                         _('Could not delete columns'),
                         _('Output variables can only be removed through the analysis that produces them'))
