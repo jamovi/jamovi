@@ -612,3 +612,12 @@ def read(project, path, prog_cb, **kwargs):
                     file.write(analysis.results.SerializeToString())
             elif is_resource.match(entry.filename):
                 zip.extract(entry, project.instance_path)
+
+        # an output column can only be removed through its analysis, so one
+        # whose analysis isn't in the file (it was once possible to delete the
+        # analysis and be left with the column) becomes a data variable
+        for column in data:
+            if (column.column_type is ColumnType.OUTPUT
+                    and project.analyses.get(column.output_analysis_id) is None):
+                column.column_type = ColumnType.DATA
+                column.output_analysis_id = 0
