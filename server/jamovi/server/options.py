@@ -1,9 +1,12 @@
 
 from typing import Any
+from typing import Callable
 from typing import Container
 
 from .jamovi_pb2 import AnalysisOption
 from .jamovi_pb2 import AnalysisOptions
+from .references import Reference
+from .references import is_reference
 from .sessionfiles import is_file_id
 
 
@@ -36,13 +39,10 @@ ADDONS_SKIPPED = '.addonsSkipped'
 ADDON_NOTICES = (ADDONS_SKIPPED,)
 
 
-def substitute(values, changes):
-    for index, old_value in enumerate(values):
-        try:
-            values[index] = changes[old_value]
-        except KeyError:
-            pass
-    return values
+# applied to each column reference in an option's value (see
+# Option.convert_references()): the reference it becomes, or None for one
+# that goes. a reference is a column's id, or a name (see references.py)
+ConvertReference = Callable[[Reference], Reference | None]
 
 
 def write_value_to_pb(value, pb):
@@ -124,15 +124,34 @@ class Option:
     def get_value(self):
         return read_value_from_pb(self.pb)
 
-    def get_using(self):
-        return set()
+    def convert_references(self, value: Any, convert: ConvertReference) -> Any:
+        """A new value: value, a value of this option's type, with convert()
+        applied to each column reference in it. convert() gives the new
+        reference, or None to take it out, and what else goes with it then
+        depends on the type (see each). Anything in value that isn't a
+        reference is kept, and value is left as it is."""
+        return value
 
-    def rename_using(self, changes):
-        pass
+    def get_references(self) -> set[Reference]:
+        references = set()
 
-    def prune_using(self, allowed):
-        # removes the use of any variable not in allowed
-        pass
+        def use(reference):
+            references.add(reference)
+            return reference
+
+        self.convert_references(self.get_value(), use)
+        return references
+
+    def convert_value(self, convert: ConvertReference):
+        # converts the references in the value (see convert_references())
+        value = self.get_value()
+        converted = self.convert_references(value, convert)
+        if converted != value:
+            self.set_value(converted)
+
+    def prune_using(self, allowed: Callable[[Reference], bool]):
+        # removes each reference that isn't allowed
+        self.convert_value(lambda reference: reference if allowed(reference) else None)
 
     def gen_default(self):
         if 'default' in self.defn:
@@ -167,105 +186,95 @@ class Option:
             return None
 
 
+def _convert_reference(value: Any, convert: ConvertReference) -> Any:
+    # anything else where a reference goes (from a malformed file, say) is
+    # left as it is
+    if is_reference(value):
+        return convert(value)
+    return value
+
+
+def _convert_term(term: Any, convert: ConvertReference) -> Any:
+    # a term, or None if any of its columns goes: without it, it's a
+    # different term
+    if not isinstance(term, list):
+        return term
+    converted = [ ]
+    for value in term:
+        new_value = _convert_reference(value, convert)
+        if new_value is None and value is not None:
+            return None
+        converted.append(new_value)
+    return converted
+
+
+def _convert_pair(pair: Any, convert: ConvertReference) -> Any:
+    # a pair, or None if either of its columns goes
+    if not isinstance(pair, dict):
+        return pair
+    converted = dict(pair)
+    for key in ('i1', 'i2'):
+        if key not in pair:
+            continue
+        value = pair[key]
+        new_value = _convert_reference(value, convert)
+        if new_value is None and value is not None:
+            return None
+        converted[key] = new_value
+    return converted
+
+
+def _convert_items(items: Any, convert_item: Callable[[Any], Any]) -> Any:
+    # a list, each item converted, less those that go (an item that was
+    # None already is kept)
+    if not isinstance(items, list):
+        return items
+    converted = [ ]
+    for item in items:
+        if item is not None:
+            item = convert_item(item)
+            if item is None:
+                continue
+        converted.append(item)
+    return converted
+
+
 class OptionVariable(Option):
-    def get_using(self):
-        value = self.get_value()
-        if value is not None:
-            return set([ value ])
-        else:
-            return set()
-
-    def rename_using(self, changes):
-        old_value = self.get_value()
-        if old_value in changes:
-            new_value = changes[old_value]
-            self.set_value(new_value)
-
-    def prune_using(self, allowed):
-        value = self.get_value()
-        if value is not None and value not in allowed:
-            self.set_value(None)
+    # a column. if it goes, the value is None
+    def convert_references(self, value, convert):
+        return _convert_reference(value, convert)
 
 
 class OptionVariables(Option):
-    def get_using(self):
-        values = self.get_value()
-        if values is not None:
-            return set(values)
-        else:
-            return set()
+    # a list of columns. one that goes is taken out
+    def convert_references(self, value, convert):
+        return _convert_items(value, lambda item: _convert_reference(item, convert))
 
-    def rename_using(self, changes):
-        values = self.get_value()
-        if not values:
-            return
-        substitute(values, changes)
-        self.set_value(values)
 
-    def prune_using(self, allowed):
-        values = self.get_value()
-        if not values:
-            return
-        self.set_value([ v for v in values if v in allowed ])
+class OptionTerm(Option):
+    # a list of columns, as one term (an interaction, for more than one).
+    # if one goes, the term goes, and the value is None
+    def convert_references(self, value, convert):
+        return _convert_term(value, convert)
 
 
 class OptionTerms(Option):
-    def get_using(self):
-        valuess = self.get_value()
-        using = set()
-        if not valuess:
-            return using
-        for values in valuess:
-            for value in values:
-                using.add(value)
-        return using
-
-    def rename_using(self, changes):
-        valuess = self.get_value()
-        if not valuess:
-            return
-        for values in valuess:
-            substitute(values, changes)
-        self.set_value(valuess)
-
-    def prune_using(self, allowed):
-        # a term goes if any of its variables isn't allowed
-        valuess = self.get_value()
-        if not valuess:
-            return
-        self.set_value([ values for values in valuess
-                         if all(v in allowed for v in values) ])
+    # a list of terms. a term losing a column is taken out
+    def convert_references(self, value, convert):
+        return _convert_items(value, lambda term: _convert_term(term, convert))
 
 
-class OptionPairs(OptionTerms):
-    def get_using(self):
-        valuess = self.get_value()
-        using = set()
-        if not valuess:
-            return using
-        for values in valuess:
-            for value in values.values():
-                using.add(value)
-        return using
+class OptionPair(Option):
+    # { i1, i2 }, two columns. if either goes, the pair goes, and the value
+    # is None
+    def convert_references(self, value, convert):
+        return _convert_pair(value, convert)
 
-    def rename_using(self, changes):
-        valuess = self.get_value()
-        if not valuess:
-            return
-        for values in valuess:
-            for key, value in values.items():
-                try:
-                    values[key] = changes[value]
-                except KeyError:
-                    pass
-        self.set_value(valuess)
 
-    def prune_using(self, allowed):
-        valuess = self.get_value()
-        if not valuess:
-            return
-        self.set_value([ values for values in valuess
-                         if all(v in allowed for v in values.values()) ])
+class OptionPairs(Option):
+    # a list of pairs. a pair losing a column is taken out
+    def convert_references(self, value, convert):
+        return _convert_items(value, lambda pair: _convert_pair(pair, convert))
 
 
 class OptionFile(Option):
@@ -304,49 +313,60 @@ class OptionFile(Option):
                 id_pb.o = NONE
 
 
+class OptionOutput(Option):
+    # { value, vars, synced }. vars was the names of its output columns, but
+    # the data set's output columns are the record of those (see
+    # Analysis.get_producing()), so vars is held as [ ], whatever comes in.
+    # it's written only into a saved file, for older versions (see
+    # Options.write_output_vars())
+
+    @staticmethod
+    def held(pb: AnalysisOption) -> AnalysisOption:
+        """pb as it's held: pb itself, or a copy of it with vars [ ]"""
+        value = read_value_from_pb(pb)
+        if not isinstance(value, dict) or value.get('vars') == [ ]:
+            return pb
+        held = AnalysisOption()
+        write_value_to_pb({ **value, 'vars': [ ] }, held)
+        return held
+
+
 class OptionArray(Option):
-    def __iter__(self):
-        template = self.defn['template']
-        option = create_option(template)
-        for child_pb in self.pb.c.options:
-            option.attach(child_pb)
-            yield option
-
-    def get_using(self):
-        using = set()
-        for option in self:
-            using.update(option.get_using())
-        return using
-
-    def rename_using(self, changes):
-        for option in self:
-            option.rename_using(changes)
-
-    def prune_using(self, allowed):
-        for option in self:
-            option.prune_using(allowed)
+    # a list of values of its template's type. each keeps its place, so a
+    # Variable losing its column is None
+    def convert_references(self, value, convert):
+        if not isinstance(value, list):
+            return value
+        item = create_option(self.defn['template'])
+        return [ item.convert_references(item_value, convert) for item_value in value ]
 
 
-class OptionGroup(OptionArray):
-    def __iter__(self):
-        elems = self.defn['elements']
-        names = list(self.pb.c.names)
-        for elem_defn in elems:
-            option = create_option(elem_defn)
-            index = names.index(option.name)
-            elem_pb = self.pb.c.options[index]
-            option.attach(elem_pb)
-            yield option
+class OptionGroup(Option):
+    # a value for each of its elements, of the element's type, by name. a
+    # Variable losing its column is None
+    def convert_references(self, value, convert):
+        if not isinstance(value, dict):
+            return value
+        converted = dict(value)
+        for elem_defn in self.defn['elements']:
+            name = elem_defn.get('name')
+            if name in value:
+                element = create_option(elem_defn)
+                converted[name] = element.convert_references(value[name], convert)
+        return converted
 
 
 OptionTypes = {
     'Variable': OptionVariable,
     'Variables': OptionVariables,
+    'Term': OptionTerm,
     'Terms': OptionTerms,
+    'Pair': OptionPair,
     'Pairs': OptionPairs,
     'Array': OptionArray,
     'Group': OptionGroup,
     'File': OptionFile,
+    'Output': OptionOutput,
 }
 
 
@@ -434,6 +454,9 @@ class Options:
                 continue
 
             new_pb = pb.options[i]
+            option = self._options.get(name)
+            if isinstance(option, OptionOutput):
+                new_pb = option.held(new_pb)
 
             changed = False
 
@@ -468,17 +491,22 @@ class Options:
 
         return changes
 
-    def get_producing(self):
-        producing = set()
-        for option in self._options.values():
-            if option.type == 'Output':
-                value = option.get_value()
-                if value is not None and 'vars' in value:
-                    producing.update(value['vars'])
-        return producing
+    def write_output_vars(self, vars_of: Callable[[str], list[str]], pb: AnalysisOptions):
+        """Writes into pb, a copy of the options for a file, the vars of each
+        Output: vars_of(its name). vars isn't held (see OptionOutput), but
+        older versions read it"""
+        for i, name in enumerate(pb.names):
+            if not isinstance(self._options.get(name), OptionOutput):
+                continue
+            value = read_value_from_pb(pb.options[i])
+            if isinstance(value, dict):
+                write_value_to_pb({ **value, 'vars': vars_of(name) }, pb.options[i])
 
-    def get_using(self, include_addons=True):
-        using = set()
+    def get_references(self, include_addons=True) -> set[Reference]:
+        """The column references in the options: ids, and names that don't
+        resolve (see references.py). An option without a definition (an
+        addon's, from a file, with the addon not installed) has none"""
+        references = set()
         for i, name in enumerate(self._pb.names):
             if not include_addons and name.startswith(ADDONS_PREFIX):
                 continue
@@ -488,8 +516,44 @@ class Options:
                 continue
             pb = self._pb.options[i]
             option.attach(pb)
-            using.update(option.get_using())
-        return set(using)
+            references.update(option.get_references())
+        return references
+
+    def convert_pb(self, convert: ConvertReference, pb: AnalysisOptions | None = None):
+        """Converts the references in pb, in place: these options, or a copy
+        of them, about to be sent or written out. An option without a
+        definition is left as it is"""
+        if pb is None:
+            pb = self._pb
+        for i, name in enumerate(pb.names):
+            option = self._options.get(name)
+            if option is None:
+                continue
+            option = create_option(option.defn)
+            option.attach(pb.options[i])
+            option.convert_value(convert)
+
+    def from_engine(self, echo: AnalysisOptions, sent: AnalysisOptions, held: AnalysisOptions,
+                    reference: Callable[[str], Reference]):
+        """Converts echo, the options the engine gave back, in place, from
+        names to references. sent is the options as the engine was sent them,
+        and held as they were held then. An option given back as it was sent
+        is as it was held, so a column renamed since is still the same
+        column. In any other (set by the analysis itself), each name becomes
+        reference(name)"""
+        sent_pbs = dict(zip(sent.names, sent.options))
+        held_pbs = dict(zip(held.names, held.options))
+        for i, name in enumerate(echo.names):
+            option = self._options.get(name)
+            if option is None:
+                continue
+            pb = echo.options[i]
+            if name in held_pbs and sent_pbs.get(name) == pb:
+                pb.CopyFrom(held_pbs[name])
+                continue
+            option = create_option(option.defn)
+            option.attach(pb)
+            option.convert_value(lambda ref: reference(ref) if isinstance(ref, str) else ref)
 
     def own_pb(self):
         # the options, less those of addons
@@ -524,13 +588,18 @@ class Options:
                 del self._pb.names[i]
                 self._options.pop(opt_name, None)
 
-    def addon_pb(self, ns, name):
+    def addon_pb(self, ns, name, allowed: Callable[[Reference], bool] | None = None,
+                 convert: ConvertReference | None = None):
         # the options of an addon, named as the addon knows them. an addon
         # may only use the variables its parent uses, so any others are
         # removed (from what is returned, not from the options themselves,
-        # so they reappear if the parent takes them up again)
+        # so they reappear if the parent takes them up again). allowed says
+        # which (by default, the references its parent holds), and convert
+        # then converts the rest, as for the engine
         prefix = addon_prefix(ns, name)
-        allowed = self.get_using(include_addons=False)
+        if allowed is None:
+            parents = self.get_references(include_addons=False)
+            allowed = parents.__contains__
         pb = AnalysisOptions()
         pb.hasNames = True
         for i, opt_name in enumerate(self._pb.names):
@@ -547,17 +616,9 @@ class Options:
                 option = create_option(self._options[opt_name].defn)
                 option.attach(opt_pb)
                 option.prune_using(allowed)
+                if convert is not None:
+                    option.convert_value(convert)
         return pb
-
-    def rename_using(self, changes):
-        for i, name in enumerate(self._pb.names):
-            try:
-                option = self._options[name]
-            except KeyError:
-                continue
-            pb = self._pb.options[i]
-            option.attach(pb)
-            option.rename_using(changes)
 
     def file_ids(self, pb: AnalysisOptions | None = None):
         # see OptionFile

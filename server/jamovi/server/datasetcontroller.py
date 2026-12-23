@@ -11,6 +11,7 @@ from . import jamovi_pb2 as jcoms
 from .utils import CSVParser
 from .utils import HTMLParser
 from .modtracker import ModTracker
+from .references import Columns
 
 import re
 import math
@@ -180,13 +181,15 @@ class DataSetController:
             'deleted_columns': set(),
             'deleted_transforms': set(),
             'filters_changed': False,
-            'columns_renamed': { },
             'rows_added_removed': False,
             'cell_blocks': [ ],
             'resort': False,
         }
 
         n_rows_before = self._data.row_count
+        # the live columns' names, by id, to find the names taken or given up
+        # (see Instance.update_analyses())
+        names_before = Columns.of(self._data).names
 
         desc = describe_datasetrr(request)
         log.debug('DataSet change: %s', desc)
@@ -257,18 +260,30 @@ class DataSetController:
                 transform_schema = response.schema.transforms.add()
                 self._populate_transform_schema(transform, transform_schema)
 
-        renamed = changes['columns_renamed']
+        # the ids of the columns changed, and the names taken or given up: a
+        # column renamed, deleted or made changes the names
+        names_after = Columns.of(self._data).names
         changed = set()
-        changed |= set(map(lambda x: x.name, changes['columns']))
-        changed |= set(map(lambda x: x.name, changes['deleted_columns']))
-        changed |= set(map(lambda x: x.name, changes['data_changed']))
+        changed |= set(map(lambda x: x.id, changes['columns']))
+        changed |= set(map(lambda x: x.id, changes['deleted_columns']))
+        changed |= set(map(lambda x: x.id, changes['data_changed']))
+        names = set()
+        for column_id in names_before.keys() | names_after.keys():
+            before = names_before.get(column_id)
+            after = names_after.get(column_id)
+            if before != after:
+                changed.add(column_id)
+                names.update({ before, after })
+        names.discard(None)
 
-        weights_changed = self._data.has_weights and self._data.weights_name in changed
+        # the weights changed: their column's data, or the column itself
+        # deleted, or back (see Weights)
+        weights_changed = self._data.weights != 0 and self._data.weights in changed
 
         self._instance.update_analyses(
             self._data,
             changed=changed,
-            renamed=renamed,
+            names=names,
             rows_added_removed=changes['rows_added_removed'],
             filters_changed=changes['filters_changed'],
             weights_changed=weights_changed)
@@ -780,10 +795,7 @@ class DataSetController:
                                 parent = self._data.get_column_by_id(column.parent_id)
                                 parent_name = parent.name
                             new_column_name = self._calc_column_name(column, parent_name, old_transform_name)
-                            old_name = column.name
                             self._apply_column_name(column, new_column_name, cols_changed, reparse)
-                            if old_name != column.name:
-                                changes['columns_renamed'][old_name] = column.name
 
                 transform.description = trans_pb.description
                 transform.colour_index = trans_pb.colourIndex
@@ -910,8 +922,6 @@ class DataSetController:
                     self._apply_column_name(column, new_column_name, cols_changed, reparse)
 
                 cols_changed.add(column)
-                if old_name != column.name:
-                    changes['columns_renamed'][old_name] = column.name
 
                 # if these things haven't changed, no need
                 # to trigger recalcs
@@ -1827,10 +1837,23 @@ class DataSetController:
         for transform in self._data.transforms:
             transform_schema = schema.transforms.add()
             self._populate_transform_schema(transform, transform_schema)
+        # all of them, for a client connecting, and nothing left to send
+        # with the next change
+        self._data.take_newly_retired()
+        self._populate_retired_columns(schema, self._data.retired_columns)
 
     def populate_schema_info(self, request, response):
         response.incSchema = True
         self._populate_schema_counts(response.schema)
+        self._populate_retired_columns(response.schema, self._data.take_newly_retired())
+
+    def _populate_retired_columns(self, schema, retired: dict[int, str]):
+        """the names of columns gone, so a client can name references to
+        them (see DataSetModel.retired_columns)"""
+        for id, name in retired.items():
+            column_pb = schema.retiredColumns.add()
+            column_pb.id = id
+            column_pb.name = name
 
     def _populate_schema_counts(self, schema):
         schema.rowCount = self._data.row_count

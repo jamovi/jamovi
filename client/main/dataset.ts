@@ -190,6 +190,9 @@ interface DataSetModelData {
 
 class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
     columnsById: Map<number, Column>;
+    // the columns gone in this session, as the server sends them: their
+    // names, by id, for naming references to them
+    retiredColumns: Map<number, string> = new Map();
 
     static stringifyMeasureType = function(type: number): MeasureType {
         switch (type) {
@@ -510,6 +513,9 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
                 this.columnsById.set(column.id, column);
             }
 
+            this.retiredColumns = new Map();
+            this._readRetiredColumnsPB(schemaPB);
+
             this.attributes.columns  = columns;
             this.attributes.rowCount = infoPB.schema.rowCount;
             this.attributes.vRowCount = infoPB.schema.vRowCount;
@@ -549,6 +555,26 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
 
     getColumnById(id: number): Column {
         return this.columnsById.get(id);
+    }
+
+    /** the column with this name, unless it's virtual. names are compared as
+     * strings, so a column named '1' is never the column with the id 1 */
+    getColumnByName(name: string): Column | undefined {
+        for (let column of this.attributes.columns ?? [ ]) {
+            if (column.name === name && column.columnType !== ColumnType.NONE)
+                return column;
+        }
+        return undefined;
+    }
+
+    /** the name of a column gone in this session, by its id, when it went */
+    getRetiredColumnName(id: number): string | undefined {
+        return this.retiredColumns.get(id);
+    }
+
+    _readRetiredColumnsPB(schemaPB: any): void {
+        for (let columnPB of schemaPB.retiredColumns ?? [ ])
+            this.retiredColumns.set(columnPB.id, columnPB.name);
     }
 
     getTransformById(id: number): Transform {
@@ -1203,6 +1229,8 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
                         for (let i = column.index + 1; i < columns.length; i++)
                             columns[i].index = i;
                     }
+                    this.retiredColumns.delete(id);  // back, by an undo say
+
                     let nameChanged = (oldName !== columnPB.name);
                     let descriptionChanged = (oldDescription !== columnPB.description);
 
@@ -1241,6 +1269,8 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
                     }
                 }
             }
+
+            this._readRetiredColumnsPB(datasetPB.schema);
 
             if (nCreated > 0 || nVisible > 0 || nHidden > 0 || nDeleted > 0) {
                 if (nCreated > 0 || nDeleted > 0) {
