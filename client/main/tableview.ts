@@ -759,7 +759,7 @@ class TableView extends HTMLElement implements DataSetView {
             $header.setAttribute('data-fmlaok', ok ? '1' : '0');
             let $icon = $header.querySelector('.jmv-column-header-icon');
             if ( ! ok)
-                $icon.setAttribute('title', _('Issue with formula'));
+                $icon.setAttribute('title', column.columnType === ColumnType.OUTPUT ? column.formulaMessage : _('Issue with formula'));
             else
                 $icon.removeAttribute('title');
 
@@ -816,7 +816,7 @@ class TableView extends HTMLElement implements DataSetView {
             $header.setAttribute('data-fmlaok', ok ? '1' : '0');
             let $icon = $header.querySelector('.jmv-column-header-icon');
             if ( ! ok)
-                $icon.setAttribute('title', _('Issue with formula'));
+                $icon.setAttribute('title', column.columnType === ColumnType.OUTPUT ? column.formulaMessage : _('Issue with formula'));
             else
                 $icon.removeAttribute('title');
 

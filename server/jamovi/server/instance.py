@@ -382,15 +382,19 @@ class Instance:
             log.exception(e)
             self._coms.send_error(_('Could not perform operation'), str(e), self._instance_id, request)
 
-    def update_analyses(self, dataset, changed=set(), renamed=set(), rows_added_removed=False, filters_changed=False, weights_changed=False):
-        """Notify the analyses bound to a data set that it has changed."""
+    def update_analyses(self, dataset, changed=set(), renamed=set(), rows_added_removed=False, filters_changed=False, weights_changed=False, outputs=set(), circular=set()):
+        """Notify the analyses bound to a data set that it has changed.
+        outputs is those of changed that an analysis has output, and circular
+        the ids of the analyses not to run again because of these (see
+        DataSetController.update_from_outputs())."""
 
         if rows_added_removed or filters_changed or weights_changed:
             changed = set(map(lambda x: x.name, dataset))
+            circular = set()
 
         for analysis in self._project.analyses:
             using = analysis.get_using()
-            using_and_changed = using & changed
+            using_and_changed = using & (changed - outputs if analysis.id in circular else changed)
             if not using.isdisjoint(renamed):
                 analysis.notify_changes(using_and_changed, renamed)
             elif using_and_changed:
@@ -425,6 +429,8 @@ class Instance:
         changed = set()
         renamed = dict()
         rows_added_removed = False
+        written = [ ]
+        deleted = [ ]
 
         dataset = analysis.dataset
         controller = self._controllers[dataset.id]
@@ -538,6 +544,9 @@ class Instance:
 
                         changed.add(column.name)
 
+                    if column.name in changed:
+                        written.append(column)
+
                     if response is None:
                         response = jcoms.DataSetRR()
 
@@ -554,6 +563,7 @@ class Instance:
 
                 for column in to_delete:
                     changed.add(column.name)
+                    deleted.append(column)
 
                     if response is None:
                         response = jcoms.DataSetRR()
@@ -563,6 +573,11 @@ class Instance:
                     column_pb.id = column.id
                     column_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('REMOVE')
 
+            circular = set()
+            if response is not None:
+                calculated, circular = self._update_from_outputs(dataset, analysis_id, written, deleted, response)
+                changed |= calculated
+
             if self._coms is not None and response is not None:
                 controller.populate_schema_info(None, response)
                 # the client takes its undo state from every DataSetRR
@@ -570,10 +585,21 @@ class Instance:
                 response.changesPosition = controller.mod_tracker.position
                 self._coms.send(response, self._instance_id)
 
-            self.update_analyses(dataset, changed=changed, renamed=renamed, rows_added_removed=rows_added_removed)
+            self.update_analyses(dataset, changed=changed, renamed=renamed, rows_added_removed=rows_added_removed,
+                                 outputs={ column.name for column in written }, circular=circular)
 
         except Exception as e:
             log.exception(e)
+
+    def _update_from_outputs(self, dataset, analysis_id, outputs, deleted, response):
+        """Update what's calculated from an analysis' output columns, and add it
+        to the response. Returns what to notify the analyses of, and which not
+        to (see update_analyses())."""
+        columns = { column.name: column for column in dataset }
+        using = { analysis.id: { columns[name] for name in analysis.get_using() if name in columns }
+            for analysis in self._project.analyses if analysis.dataset is dataset }
+        calculated, circular = self._controllers[dataset.id].update_from_outputs(analysis_id, outputs, deleted, using, response)
+        return { column.name for column in calculated }, circular
 
     def _on_weights_changed(self, event):
         weights_column_name = event.data['weights']
@@ -1473,14 +1499,18 @@ class Instance:
         """Delete columns from a data set, and broadcast the removal."""
         if not column_ids:
             return
+        deleted = [ dataset.get_column_by_id(id) for id in column_ids ]
+        changed = { column.name for column in deleted }
         dataset.delete_columns_by_id(column_ids)
         broadcast = jcoms.DataSetRR()
         for id in column_ids:
             column_pb = broadcast.schema.columns.add()
             column_pb.id = id
             column_pb.action = jcoms.DataSetSchema.ColumnSchema.Action.Value('REMOVE')
+        calculated, _circular = self._update_from_outputs(dataset, None, [ ], deleted, broadcast)
         self._controllers[dataset.id].populate_schema_info(None, broadcast)
         self._coms.send(broadcast, self._instance_id)
+        self.update_analyses(dataset, changed=changed | calculated)
 
     def _on_info(self, request):
 

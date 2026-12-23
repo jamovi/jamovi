@@ -573,6 +573,10 @@ class Column:
                 or self.column_type == ColumnType.FILTER):
             self._needs_recalc = True
 
+    def skip_recalc(self):
+        """leave the values as they are, in spite of set_needs_recalc()"""
+        self._needs_recalc = False
+
     def recalc(self, start=None, end=None):
 
         if not self.needs_recalc:
@@ -646,18 +650,21 @@ class Column:
             trans_name = None
 
             if self.column_type == ColumnType.RECODED:
+                if self._parent_id != 0:
+                    try:
+                        parent = dataset.get_column_by_id(self._parent_id)
+                    except KeyError:
+                        pass  # an analysis' output, that it no longer produces
                 if self._transform != 0:
                     trans = dataset.get_transform_by_id(self._transform)
                     if trans.status == FormulaStatus.ERROR:
                         trans_name = trans.name
                         trans_error = True
-                    if self._parent_id != 0:
-                        parent = dataset.get_column_by_id(self._parent_id)
+                    if parent is not None:
                         self.formula = trans.produce_formula(parent)
                     else:
                         self.formula = ''
-                elif self._parent_id != 0:
-                    parent = dataset.get_column_by_id(self._parent_id)
+                elif parent is not None:
                     self.formula = '`{0}`'.format(parent.name)
                 else:
                     self.formula = ''

@@ -20,6 +20,7 @@ from itertools import islice
 from .utils import is_int32
 from .utils import describe_datasetrr
 from .i18n import _
+from .compute import Messages
 
 
 EURO_REGEX = re.compile(r'^\d+,\d+$')
@@ -890,7 +891,7 @@ class DataSetController:
 
         # see if we can clear errors in other columns
         for column in self._data:
-            if column.formula_message != '':
+            if column.formula_message != '' and column.column_type is not ColumnType.OUTPUT:
                 reparse.add(column)
 
         for column in reparse:
@@ -932,6 +933,153 @@ class DataSetController:
             changes['transforms'].add(transform)
         for column in recalc:
             changes['data_changed'].add(column)
+
+    def _recheck_errors(self, trans_changed):
+        """parse the formulas in error again, as a change to the columns can put
+        them right, or have them wrong in another way. adds the transforms this
+        changes to trans_changed, and returns the columns to recalculate"""
+        recalc = set()
+
+        for transform in self._data.transforms:
+            if transform.in_error:
+                messages = transform.formula_message
+                transform.parse_formula()
+                if transform.formula_message != messages:
+                    trans_changed.add(transform)
+                    recalc.update(transform.dependents)
+
+        for column in recalc:
+            column.set_needs_parse()
+        for column in recalc:
+            column.parse_formula()
+
+        in_error = [ (column, column.formula_message, column.dependents)
+            for column in self._data if column.formula_message != '' ]
+
+        for column, _, _ in in_error:
+            column.set_needs_parse()  # and its dependents
+        for column, _, dependents in in_error:
+            column.parse_formula()
+            for dependent in dependents:
+                dependent.parse_formula()
+
+        for column, message, dependents in in_error:
+            if column.formula_message != message:
+                # one that is in error now isn't a dependent any more
+                recalc.update({ column }, dependents, column.dependents)
+
+        return recalc
+
+    def update_from_outputs(self, analysis_id, outputs, deleted, using, response):
+        """an analysis has written to these output columns, or stopped producing
+        them. recalculate what's calculated from them, find the output columns
+        that are circular, and add these to the response. using is the columns
+        each analysis uses, by id. returns the columns recalculated, and the ids
+        of the analyses not to run again because of the output, as it would
+        change in turn, and it'd never stop"""
+
+        outputs_by_id = { column.id: column for column in (*outputs, *deleted) }
+        trans_changed = set()
+        recalc = set()
+
+        for column in outputs_by_id.values():
+            column.set_needs_recalc()  # invalidate dependent nodes
+            recalc.update(column.dependents)
+
+        for column in self._data:
+            if column.parent_id in outputs_by_id:
+                recalc.update({ column }, column.dependents)
+
+        for transform in self._data.transforms:
+            if not transform.dependencies.isdisjoint(deleted):
+                transform.parse_formula()
+                trans_changed.add(transform)
+                recalc.update(transform.dependents)
+
+        for column in recalc:
+            column.set_needs_parse()
+        for column in recalc:
+            column.parse_formula()
+
+        recalc.update(self._recheck_errors(trans_changed))
+
+        to_report = set(recalc)
+
+        for column in recalc:
+            column.set_needs_recalc()
+
+        # what an analysis uses isn't recalculated from its own output, as that
+        # would change the output, and so what's used, and so on. nor are the
+        # weights and the filters, from any, as every analysis uses those. these
+        # are left as they are, and the output is in error
+        feeds, feeds_all = self._trace_outputs(using)
+        calculated = set().union(*(column.dependents for column in outputs))
+        for column in list(recalc):
+            if feeds_all(column) or (column in calculated and analysis_id in feeds(column)):
+                column.skip_recalc()
+                recalc.discard(column)
+
+        recalc = sorted(recalc, key=lambda x: x.index)
+
+        for column in recalc:
+            column.recalc()
+
+        circular = set()
+        columns_pb = { column_pb.id: column_pb for column_pb in response.schema.columns }
+
+        for column in self._data:
+            if column.column_type is not ColumnType.OUTPUT:
+                continue
+            fed = feeds(column)
+            if analysis_id in fed:
+                circular.add(column.output_analysis_id)
+            message = Messages.create_from(RecursionError()) if column.output_analysis_id in fed else ''
+            if column.formula_message != message:
+                column.formula_message = message
+                if column.id in columns_pb:
+                    columns_pb[column.id].formulaMessage = message
+                else:
+                    to_report.add(column)
+
+        for column in to_report:
+            self.populate_column_schema(column, response.schema.columns.add(), column in recalc)
+        for transform in trans_changed:
+            self._populate_transform_schema(transform, response.schema.transforms.add())
+
+        return recalc, circular
+
+    def _trace_outputs(self, using):
+        """returns two functions. the first gives the ids of the analyses that a
+        column feeds: those that use it, or what's calculated from it, or the
+        output of the analyses that do, and so on. the second, whether it feeds
+        every analysis, by way of the weights or the filters. using is the
+        columns each analysis uses, by id"""
+
+        def feeds_all(column):
+            return any(col.id == self._data.weights or (col.is_filter and col.active)
+                for col in (column, *column.dependents))
+
+        def used_by(column):
+            if feeds_all(column):
+                return set(using)
+            columns = { column, *column.dependents }
+            return { id for id, used in using.items() if not used.isdisjoint(columns) }
+
+        output_used_by = { }
+        for column in self._data:
+            if column.column_type is ColumnType.OUTPUT:
+                output_used_by.setdefault(column.output_analysis_id, set()).update(used_by(column))
+
+        def feeds(column):
+            fed = used_by(column)
+            to_follow = list(fed)
+            while to_follow:
+                more = output_used_by.get(to_follow.pop(), set()) - fed
+                fed.update(more)
+                to_follow.extend(more)
+            return fed
+
+        return feeds, feeds_all
 
     def _parse_cells(self, request):
         main_settings = self._settings.group('main')
