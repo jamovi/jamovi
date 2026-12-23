@@ -702,7 +702,9 @@ class DataSetController:
 
         return column.name
 
-    def _apply_column_name(self, column, new_column_name, cols_changed, reparse, rename_children=True):
+    def _apply_column_name(self, column, new_column_name, cols_changed, reparse, rename_children=True, old_suffixes={ }):
+        # old_suffixes: what the suffix was of a transform being renamed, by
+        # id. columns with the transform can still be named after it
         if new_column_name != column.name:
             is_circular = self._data.has_circular_parenthood(column)
 
@@ -722,7 +724,9 @@ class DataSetController:
                             transform = self._data.get_transform_by_id(check_column.transform)
                             transform_name = transform.get_suffix()
                         next_column_name = self._calc_column_name(check_column, old_name, transform_name)
-                        self._apply_column_name(check_column, next_column_name, cols_changed, reparse)
+                        if next_column_name == check_column.name and check_column.transform in old_suffixes:
+                            next_column_name = self._calc_column_name(check_column, old_name, old_suffixes[check_column.transform])
+                        self._apply_column_name(check_column, next_column_name, cols_changed, reparse, old_suffixes=old_suffixes)
 
     def _on_dataset_mod_cols(self, request, response, changes, replay=False, restoring=None):
 
@@ -795,7 +799,8 @@ class DataSetController:
                     for column in self._data:
                         if column.transform == trans_id:
                             reparse.add(column)
-                elif transform_name_changed:
+
+                if transform_name_changed:
                     for column in self._data:
                         if column.transform == trans_id:
                             parent_name = ''
@@ -803,7 +808,8 @@ class DataSetController:
                                 parent = self._data.get_column_by_id(column.parent_id)
                                 parent_name = parent.name
                             new_column_name = self._calc_column_name(column, parent_name, old_transform_name)
-                            self._apply_column_name(column, new_column_name, cols_changed, reparse)
+                            self._apply_column_name(column, new_column_name, cols_changed, reparse,
+                                                    old_suffixes={ trans_id: old_transform_name })
 
                 transform.description = trans_pb.description
                 transform.colour_index = trans_pb.colourIndex
