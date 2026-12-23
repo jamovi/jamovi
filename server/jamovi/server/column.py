@@ -159,6 +159,12 @@ class Column:
         return self.column_type is ColumnType.FILTER
 
     @property
+    def is_analysis_output(self):
+        # an output column made by hand (a module can have a list box that
+        # offers to) belongs to no analysis, and is one of the user's columns
+        return self.column_type is ColumnType.OUTPUT and self.output_analysis_id != 0
+
+    @property
     def is_virtual(self):
         return self._child is None
 
