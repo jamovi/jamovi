@@ -175,6 +175,46 @@ export class Menu extends HTMLElement {
         this.dispatchEvent(event);
     }
 
+    /**
+     * Which side of the menu holding the item it would open on as a submenu
+     * (showBeside): 'end', the side the text runs towards, or 'start', the
+     * other, when there isn't room at the end.
+     */
+    sideBeside(item: HTMLElement): 'end' | 'start' {
+        const rtl = getComputedStyle(item).direction === 'rtl';
+        const around = (item.closest('.jmv-menu') ?? item).getBoundingClientRect();
+        const room = rtl ? around.left : window.innerWidth - around.right;
+        return this.naturalWidth() <= room ? 'end' : 'start';
+    }
+
+    /**
+     * Shows it as a submenu: beside the menu holding the item it's opened
+     * from, level with the item, on the side sideBeside() gives.
+     */
+    showBeside(item: HTMLElement, options: IFocusLoopActivateOptions) {
+        const rtl = getComputedStyle(item).direction === 'rtl';
+        const around = (item.closest('.jmv-menu') ?? item).getBoundingClientRect();
+        const side = this.sideBeside(item);
+        const width = this.naturalWidth();
+
+        this.show(0, item.getBoundingClientRect().top, options);
+
+        const towardsRight = (side === 'end') !== rtl;
+        const left = towardsRight ? around.right : around.left - width;
+        this.style.left = `${ Math.max(0, Math.min(window.innerWidth - width, left)) }px`;
+    }
+
+    // its width, margins and all, with room to be as wide as it likes
+    // (against the window's edge, its text would wrap)
+    private naturalWidth(): number {
+        const left = this.style.left;
+        this.style.left = '0px';
+        const style = getComputedStyle(this);
+        const width = this.offsetWidth + parseFloat(style.marginLeft) + parseFloat(style.marginRight);
+        this.style.left = left;
+        return width;
+    }
+
     isVisible() {
         return this._visible;
     }
