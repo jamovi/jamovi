@@ -83,6 +83,7 @@ class TableView extends HTMLElement implements DataSetView {
     _termsWhole = new Set<number>();  // the column ids whose term matches the whole cell
     _picks = new Map<number, { labels: Set<string>, missing: boolean }>();  // level columns with something unticked: what's ticked
     _searchRequest: number;
+    _searchesRunning = 0;  // sent, but not answered yet
     _searchOpen = false;
     // a sort, a search or the column boxes on, when the bar last updated
     _barActive = false;
@@ -822,8 +823,7 @@ class TableView extends HTMLElement implements DataSetView {
             $cell.remove();
         if (this._filtersShown)
             this._setFiltersShown(false);
-        if (this.model.isSearching())
-            this._applySearch();
+        this._applySearch();
         if (this.model.attributes.sortKeys.length > 0)
             this.controller.setSort([ ]);
         this._updateSortBar();
@@ -838,13 +838,15 @@ class TableView extends HTMLElement implements DataSetView {
         let terms: SearchTerm[] = [ ...this._terms ].filter(([ , term ]) => term !== '').map(([ columnId, term ]) => ({ columnId, text: term, whole: this._termsWhole.has(columnId) }));  // each box has its own mode
         for (let [ columnId, pick ] of this._picks)
             terms.push({ columnId, text: '', whole: false, labels: [ ...pick.labels ], missing: pick.missing });
-        if (text === '' && current.text === '' && terms.length === 0 && (current.terms ?? [ ]).length === 0) {
+        // nothing to end (a search still running isn't the current one yet)
+        if (this._searchesRunning === 0 && text === '' && current.text === '' && terms.length === 0 && (current.terms ?? [ ]).length === 0) {
             this.classList.remove('search-pending');
             return;
         }
         // the rows dim while the search runs, so the new rows appearing is expected
         let request = (this._searchRequest ?? 0) + 1;
         this._searchRequest = request;
+        this._searchesRunning++;
         this.classList.add('search-pending');
         try {
             await this.model.setSearch({ text, columnIds: [ ], whole: this._searchWhole, terms });
@@ -855,6 +857,7 @@ class TableView extends HTMLElement implements DataSetView {
             this.controller._notifyEditProblem({ title: error.message, message: error.cause, type: 'error' });
         }
         finally {
+            this._searchesRunning--;
             if (this._searchRequest === request)  // a later search keeps them dimmed
                 this.classList.remove('search-pending');
         }
@@ -975,8 +978,11 @@ class TableView extends HTMLElement implements DataSetView {
         let sortKeys = this.model.attributes.sortKeys;
         // a sort, a search or the column boxes starting opens the bar, and it
         // stays open, whatever ends them, until its × is pressed (after
-        // which the sort and search it ended aren't a start)
-        let active = sortKeys.length > 0 || this.model.isSearching() || this._filtersShown;
+        // which the sort and search it ended aren't a start). a search still
+        // running isn't one either: it was made from the bar, and may be
+        // answered after the ×
+        let searching = this.model.isSearching() && this._searchesRunning === 0;
+        let active = sortKeys.length > 0 || searching || this._filtersShown;
         if (active && ! this._barActive)
             this._searchOpen = true;
         this._barActive = active;
