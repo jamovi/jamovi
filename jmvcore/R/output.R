@@ -105,7 +105,7 @@ Output <- R6::R6Class('Output',
                     index <- 1
             } else {
                 index <- indexOf(key, private$.keys)
-                if ( ! is.na(index))
+                if (is.na(index))
                     return()
             }
             private$.descriptions[index] <- description
@@ -116,7 +116,7 @@ Output <- R6::R6Class('Output',
                     index <- 1
             } else {
                 index <- indexOf(key, private$.keys)
-                if ( ! is.na(index))
+                if (is.na(index))
                     return()
             }
             private$.titles[index] <- title
