@@ -86,6 +86,7 @@ interface DatasetChange {
     formulaChanged: boolean;
     nameChanged: boolean;
     hiddenChanged: boolean;
+    widthChanged: boolean;
 }
 
 export interface ProcessedDatasetRR {
@@ -1180,6 +1181,7 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
                     let missingValuesChanged = this._determineMissingValuesChange(column, columnPB);
                     let created = column === undefined;
                     let dpsChanged = false;
+                    let widthChanged = false;
                     let oldName;
                     let oldDescription;
                     let oldColumnType;
@@ -1205,12 +1207,16 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
                         let oldHidden = column.hidden;
                         let oldActive = column.active;
                         let oldDPS = column.dps;
+                        let oldWidth = column.width;
                         oldTransform = column.transform;
                         oldParentId = column.parentId;
                         this._readColumnPB(columnPB, column);
                         hiddenChanged = oldHidden !== column.hidden;
                         activeChanged = oldActive !== column.active;
                         dpsChanged = oldDPS !== column.dps;
+                        // the server doesn't know an empty column's width, so has
+                        // none to say when it's typed in
+                        widthChanged = oldColumnType !== ColumnType.NONE && oldWidth !== column.width;
                     }
                     else {
                         oldName = columnPB.name;
@@ -1256,6 +1262,7 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
                         nameChanged: nameChanged,
                         descriptionChanged: descriptionChanged,
                         dpsChanged: dpsChanged,
+                        widthChanged: widthChanged,
                         dataChanged: columnPB.dataChanged,
                         created: created,
                         formulaMessageChanged: column.formulaMessage !== oldMessage,

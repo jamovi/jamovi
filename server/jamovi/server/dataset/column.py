@@ -159,6 +159,10 @@ class Column(Protocol):
         raise NotImplementedError
 
     @abstractmethod
+    def get_import_value(self, value) -> str:
+        raise NotImplementedError
+
+    @abstractmethod
     def get_value_for_label(self, label):
         raise NotImplementedError
 
@@ -255,6 +259,10 @@ class Column(Protocol):
 
     @abstractmethod
     def set_levels(self, levels):
+        raise NotImplementedError
+
+    @abstractmethod
+    def restore_levels(self, levels, cells=()):
         raise NotImplementedError
 
     @abstractmethod

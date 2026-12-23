@@ -10,6 +10,7 @@ from . import jamovi_pb2 as jcoms
 
 from .utils import CSVParser
 from .utils import HTMLParser
+from .columnrecord import ColumnRecord
 from .modtracker import ModTracker
 from .references import Columns
 
@@ -104,7 +105,8 @@ class DataSetController:
                 response.op = undo_request.op
                 self._clone_cell_selections(undo_request, response)
                 self._on_dataset_set(undo_request, response, replay=True,
-                                     cells_in_removed_rows=removed_cells)
+                                     cells_in_removed_rows=removed_cells,
+                                     restoring=self._mod_tracker.columns_altered)
                 self._mod_tracker.end_undo(response)
                 log.debug('Undo complete')
         elif request.op == jcoms.GetSet.Value('REDO'):
@@ -162,12 +164,14 @@ class DataSetController:
                 _('This session is limited to {} rows').format(
                     self._perms.dataset.maxRows))
 
-    def _on_dataset_set(self, request, response, replay=False, cells_in_removed_rows=()):
+    def _on_dataset_set(self, request, response, replay=False, cells_in_removed_rows=(), restoring=None):
         # replay: an undo or redo. rows in these are data set rows, so
         # row operations are permitted regardless of the view order
         # cells_in_removed_rows: an undo's cells in the rows it removes, as
         # (column_ids, row_start, row_count). they're cleared with their rows,
         # so they're changed cells too
+        # restoring: an undo's columns to put back as they were, as
+        # ColumnRecords by id. None if it isn't an undo
 
         # we have to perform checks before we start making changes, as
         # we don't want to abort part way through, leaving things in an
@@ -208,10 +212,12 @@ class DataSetController:
             self._on_dataset_del_rows(request, response, changes, replay)
             self._on_dataset_ins_cols(request, response, changes)
             self._on_dataset_ins_rows(request, response, changes, replay)
-            self._on_dataset_mod_cols(request, response, changes, replay)
+            self._on_dataset_mod_cols(request, response, changes, replay, restoring)
             self._on_dataset_sort(request, response, changes)
             self._on_dataset_search(request, changes)
-            if cells is not None:
+            if restoring is not None:
+                self._restore_columns(changes, restoring, cells[0] if cells else [ ])
+            elif cells is not None:
                 self._apply_cells(request, response, changes, cells, replay)
         finally:
             log.debug('DataSet changes complete')
@@ -387,6 +393,7 @@ class DataSetController:
     def _on_dataset_ins_cols(self, request, response, changes):
 
         filter_inserted = False
+        filters_changed = False
         to_calc = set()
 
         request_schema_columns = []
@@ -410,7 +417,9 @@ class DataSetController:
 
             column.column_type = ColumnType(column_pb.columnType)
 
-            if column.column_type is ColumnType.FILTER:
+            if column_pb.width > 0:
+                column.width = column_pb.width
+            elif column.column_type is ColumnType.FILTER:
                 column.width = 78
 
             column.change(
@@ -426,6 +435,8 @@ class DataSetController:
             column.transform = column_pb.transform
             column.parent_id = column_pb.parentId
             column.set_missing_values(list(column_pb.missingValues))
+            column.description = column_pb.description
+            column.import_name = column_pb.importName
 
             name = column_pb.name
             if has_name is False and column.column_type == ColumnType.RECODED:
@@ -439,6 +450,8 @@ class DataSetController:
             if column.column_type is ColumnType.FILTER:
                 filter_inserted = True
                 to_calc.add(column)
+                if column.has_formula:
+                    filters_changed = True  # it's back, by an undo say
 
             if column.column_type is ColumnType.COMPUTED or column.column_type is ColumnType.RECODED:
                 to_calc.add(column)
@@ -464,8 +477,16 @@ class DataSetController:
                 if column.formula_message != message:
                     fixed = { column, *column.dependents }
                     to_calc.update(fixed)
-                    changes['columns'].update(fixed)
-                    changes['data_changed'].update(fixed)
+                    filters_changed = filters_changed or any(x.is_filter for x in fixed)
+
+        if filters_changed:
+            # the filters after it build on it, and other columns can use only
+            # the rows that aren't filtered
+            changes['filters_changed'] = True
+            to_calc.update(column for column in self._data if not column.is_virtual)
+
+        # left to right, so filters are calculated before what's filtered
+        to_calc = sorted(to_calc, key=lambda x: x.index)
 
         for column in to_calc:
             column.set_needs_parse()
@@ -475,6 +496,9 @@ class DataSetController:
             column.set_needs_recalc()
         for column in to_calc:
             column.recalc()
+
+        changes['columns'].update(to_calc)
+        changes['data_changed'].update(to_calc)
 
         if filter_inserted:
             # we could do this, but a newly inserted filter is all 'true'
@@ -513,19 +537,18 @@ class DataSetController:
                         _('Could not delete rows'),
                         _('You cannot delete rows while filtered rows are hidden'))
 
-            self._mod_tracker.log_row_deletion(row_data)
+            # the client can ask for rows past the last one
             row_start = row_data.rowStart
-            row_end = row_data.rowStart + row_data.rowCount - 1
-            if row_start >= self._data.row_count:
+            row_end = min(row_start + row_data.rowCount, self._data.row_count) - 1
+            if row_start > row_end:
                 continue
-            elif row_end >= self._data.row_count:
-                row_end = self._data.row_count - 1
 
             row_data_pb = response.rows.add()
             row_data_pb.rowStart = row_start
             row_data_pb.rowCount = row_end - row_start + 1
             row_data_pb.action = jcoms.DataSetRR.RowData.RowDataAction.Value('REMOVE')
 
+            self._mod_tracker.log_row_deletion(row_data_pb)
             self._data.delete_rows(row_start, row_end)
             rows_removed = True
 
@@ -537,38 +560,33 @@ class DataSetController:
 
     def _on_dataset_del_cols(self, request, response, changes):
 
-        request_schema_columns = []
-        for column in request.schema.columns:
-            if column.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('REMOVE'):
-                request_schema_columns.append(column)
-        request_schema_columns = sorted(request_schema_columns, key=lambda x: x.index, reverse=True)
+        to_delete = [ ]
+        for column_pb in request.schema.columns:
+            if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('REMOVE'):
+                if column_pb.id == 0:
+                    column = self._data[column_pb.index]
+                    # recorded on the request, so a redo deletes the same column
+                    column_pb.id = column.id
+                else:
+                    column = self._data.get_column_by_id(column_pb.id)
+                to_delete.append(column)
 
-        to_delete = [None] * (len(request_schema_columns))
-        deleted_column_ids = [None] * (len(request_schema_columns))
+        to_delete = sorted(to_delete, key=lambda x: x.index)
+        deleted_column_ids = [ column.id for column in to_delete ]
         to_reparse = set()
         tf_reparse = set()
+        renamed = set()
 
-        filter_deleted = False
-
-        for i in range(len(to_delete)):
-            column = None
-            if request_schema_columns[i].id == 0:
-                column = self._data[request_schema_columns[i].index]
-                # recorded on the request, so a redo deletes the same column
-                request_schema_columns[i].id = column.id
-            else:
-                column = self._data.get_column_by_id(request_schema_columns[i].id)
-
+        # logged before any are taken apart, as they can refer to each other
+        for column in to_delete:
             self._mod_tracker.log_column_deletion(column)
+
+        for column in to_delete:
 
             dependents = column.dependents
             to_reparse.update(dependents)
 
             column.prep_for_deletion()
-            to_delete[i] = column
-            deleted_column_ids[i] = column.id
-            if column.column_type is ColumnType.FILTER:
-                filter_deleted = True
 
             for child in self._data:
                 if child.parent_id == column.id:
@@ -580,10 +598,11 @@ class DataSetController:
                     if child.transform > 0:
                         transform = self._data.get_transform_by_id(child.transform)
                         transform_name = transform.get_suffix()
+                    self._mod_tracker.log_column_modification(child)
                     child.parent_id = 0
                     to_reparse.add(child)
                     new_column_name = self._calc_column_name(child, parent_name, transform_name)
-                    self._apply_column_name(child, new_column_name, None, to_reparse)
+                    self._apply_column_name(child, new_column_name, renamed, to_reparse)
 
             for transform in self._data.transforms:
                 if column in transform.dependencies:
@@ -591,6 +610,7 @@ class DataSetController:
                     to_reparse.update(transform.dependents)
 
         to_reparse -= set(to_delete)
+        renamed -= set(to_delete)
 
         self._data.delete_columns_by_id(deleted_column_ids)
 
@@ -602,10 +622,14 @@ class DataSetController:
         for column in to_reparse:
             column.parse_formula()
 
-        if filter_deleted:
-            to_recalc = self._data  # all
+        filters_changed = any(column.is_filter for column in (*to_delete, *to_reparse))
+
+        if filters_changed:
+            to_recalc = [ column for column in self._data if not column.is_virtual ]
         else:
             to_recalc = to_reparse
+        # left to right, so filters are calculated before what's filtered
+        to_recalc = sorted(to_recalc, key=lambda x: x.index)
 
         for column in to_recalc:
             column.set_needs_recalc()
@@ -616,15 +640,11 @@ class DataSetController:
             changes['deleted_columns'].add(column)
             self._data.is_edited = True
 
-        if filter_deleted:
-            # filter names could have changed
-            for column in self._data:
-                if column.is_filter:
-                    changes['columns'].add(column)
+        if filters_changed:
             changes['filters_changed'] = True
-        else:
-            for column in sorted(to_reparse, key=lambda x: x.index):
-                changes['columns'].add(column)
+
+        changes['columns'].update(to_recalc, renamed)
+        changes['data_changed'].update(to_recalc)
 
         for transform in tf_reparse:
             changes['transforms'].add(transform)
@@ -696,10 +716,11 @@ class DataSetController:
 
         return column.name
 
-    def _apply_column_name(self, column, new_column_name, cols_changed, reparse):
+    def _apply_column_name(self, column, new_column_name, cols_changed, reparse, rename_children=True):
         if new_column_name != column.name:
             is_circular = self._data.has_circular_parenthood(column)
 
+            self._mod_tracker.log_column_modification(column)
             old_name = column.name
             self._data.set_column_name(column, new_column_name)
 
@@ -707,7 +728,7 @@ class DataSetController:
                 cols_changed.add(column)
             reparse.update(column.dependents)
 
-            if is_circular is False:
+            if rename_children and not is_circular:
                 for check_column in self._data:
                     if check_column.parent_id == column.id:
                         transform_name = ''
@@ -717,7 +738,7 @@ class DataSetController:
                         next_column_name = self._calc_column_name(check_column, old_name, transform_name)
                         self._apply_column_name(check_column, next_column_name, cols_changed, reparse)
 
-    def _on_dataset_mod_cols(self, request, response, changes, replay=False):
+    def _on_dataset_mod_cols(self, request, response, changes, replay=False, restoring=None):
 
         # an undo or redo can be of a change to an output column, which its
         # analysis has removed since. there's nothing to change then
@@ -725,7 +746,7 @@ class DataSetController:
         if replay:
             gone = { column_pb.id for column_pb in request.schema.columns } - { column.id for column in self._data }
 
-        if self._data.ex_filtered and self._data.has_filters:
+        if self._data.ex_filtered and self._data.has_filters and not replay:
             # some operations are forbidden when filtered rows are hidden/excluded
             for trans_pb in request.schema.transforms:
                 if (trans_pb.action == jcoms.DataSetSchema.TransformSchema.Action.Value('UPDATE')
@@ -766,6 +787,7 @@ class DataSetController:
                 transform.description = trans_pb.description
                 transform.suffix = trans_pb.suffix
                 transform.measure_type = MeasureType(trans_pb.measureType)
+                transform.parse_formula()
 
                 trans_changed.add(transform)
 
@@ -816,7 +838,7 @@ class DataSetController:
 
         for column_pb in request.schema.columns:
             if column_pb.action == jcoms.DataSetSchema.ColumnSchema.Action.Value('MODIFY') and column_pb.id not in gone:
-                if ColumnType(column_pb.columnType) == ColumnType.NONE:
+                if ColumnType(column_pb.columnType) == ColumnType.NONE and restoring is None:
                     continue  # a virtual column, to stay one
 
                 column = None
@@ -883,13 +905,18 @@ class DataSetController:
                 if column.column_type is ColumnType.NONE:
                     column.column_type = ColumnType(column_pb.columnType)
 
-                if column.column_type is ColumnType.DATA:
-                    column.change(
+                if restoring is not None and column.id in restoring:
+                    pass  # see _restore_columns()
+                elif column.column_type is ColumnType.DATA:
+                    self._change_type(
+                        column,
                         data_type=DataType(column_pb.dataType),
                         measure_type=MeasureType(column_pb.measureType),
                         levels=levels)
 
                 column.set_missing_values(list(column_pb.missingValues))
+                if ColumnType(column_pb.columnType) is ColumnType.NONE:
+                    column.prep_for_emptying()
                 column.column_type = ColumnType(column_pb.columnType)
 
                 column.formula = column_pb.formula
@@ -908,7 +935,7 @@ class DataSetController:
                     self._apply_column_name(column, new_column_name, cols_changed, reparse)
                 elif column_pb.name != '':
                     new_column_name = column_pb.name
-                    if column_pb.transform != old_transform or column_pb.parentId != old_parent_id:
+                    if restoring is None and (column_pb.transform != old_transform or column_pb.parentId != old_parent_id):
                         transform_name = ''
                         if old_transform > 0:
                             transform = self._data.get_transform_by_id(old_transform)
@@ -919,7 +946,9 @@ class DataSetController:
                             parent_name = parent.name
 
                         new_column_name = self._calc_column_name(column, parent_name, transform_name)
-                    self._apply_column_name(column, new_column_name, cols_changed, reparse)
+                    # an undo has the names of all the columns renamed
+                    self._apply_column_name(column, new_column_name, cols_changed, reparse,
+                                            rename_children=restoring is None)
 
                 cols_changed.add(column)
 
@@ -1363,7 +1392,7 @@ class DataSetController:
         if len(data) == 0:
             return
 
-        if self._data.ex_filtered and self._data.has_filters:
+        if self._data.ex_filtered and self._data.has_filters and not replay:
             # Some operations are forbidden when filtered rows are hidden/excluded
             for block in data:
                 for column in self._columns_of_block(block):
@@ -1522,7 +1551,7 @@ class DataSetController:
                             mt = MeasureType.NOMINAL
 
                 if dt != column.data_type:
-                    column.change(data_type=dt, measure_type=mt)
+                    self._change_type(column, dt, mt)
 
             if column.data_type == DataType.DECIMAL:
                 nan = float('nan')
@@ -1656,6 +1685,55 @@ class DataSetController:
 
         changes['cell_blocks'] = data
 
+    def _restore_columns(self, changes, records, blocks):
+        """an undo's counterpart to _apply_cells(): put back the cells a change
+        wrote, and what else it changed of its columns (see ColumnRecord)"""
+
+        columns = [ column for column in self._data if column.id in records ]
+        cells = { column: { } for column in columns }  # by row, by column
+
+        for block in blocks:
+            for column, values in zip(self._columns_of_block(block), block['values']):
+                if (column is None or column.is_virtual
+                        or column.column_type not in { ColumnType.DATA, ColumnType.NONE }):
+                    continue
+                cells.setdefault(column, { }).update(zip(block['row_indices'], values))
+
+        dependents = set()
+        for column, written in cells.items():
+            record = records.get(column.id)
+            if record is None:
+                # the cells are all that the change altered
+                record = ColumnRecord(column)
+            record.restore(column, written)
+            dependents.update(column.dependents)
+
+        # a column's type may impact those of its dependents
+        for column in dependents:
+            column.set_needs_parse()
+        for column in dependents:
+            column.parse_formula()
+
+        recalc = dependents
+        if any(column.is_filter for column in dependents):
+            changes['filters_changed'] = True
+            recalc = [ column for column in self._data if not column.is_virtual ]
+        # left to right, so filters are calculated before what's filtered
+        recalc = sorted(recalc, key=lambda x: x.index)
+
+        for column in recalc:
+            column.set_needs_recalc()
+        for column in recalc:
+            column.recalc()
+
+        if len(cells) > 0:
+            self._data.is_edited = True
+
+        changes['columns'].update(cells, recalc)
+        changes['data_changed'].update(cells, recalc)
+
+        changes['cell_blocks'] = blocks
+
     @staticmethod
     def _with_cells(blocks, cells):
         """blocks of cells written, with more changed cells, as runs of rows
@@ -1704,6 +1782,17 @@ class DataSetController:
 
         self._populate_cells(request, response)
 
+    def _change_type(self, column, data_type, measure_type, levels=None):
+        if (data_type, measure_type) != (column.data_type, column.measure_type):
+            # integers are the same whatever the measure type
+            if data_type is not DataType.INTEGER or column.data_type is not DataType.INTEGER:
+                self._mod_tracker.log_type_change(column)
+        missing_values = column.missing_values
+        column.change(data_type=data_type, measure_type=measure_type, levels=levels)
+        # these don't come through a change of type, and what they match
+        # depends on the type
+        column.set_missing_values(missing_values)
+
     def _auto_adjust(self, column):
 
         if column.data_type == DataType.TEXT:
@@ -1722,7 +1811,7 @@ class DataSetController:
                             d_type = DataType.DECIMAL
                             m_type = MeasureType.CONTINUOUS
 
-                column.change(data_type=d_type, measure_type=m_type)
+                self._change_type(column, d_type, m_type)
 
             except ValueError:
                 # don't change
@@ -1739,9 +1828,7 @@ class DataSetController:
                     # don't change
                     break
             else:
-                column.change(
-                    data_type=DataType.INTEGER,
-                    measure_type=MeasureType.NOMINAL)
+                self._change_type(column, DataType.INTEGER, MeasureType.NOMINAL)
                 return
 
             column.determine_dps()

@@ -1298,6 +1298,7 @@ class TableView extends HTMLElement implements DataSetView {
 
     _columnsChanged(event) {
         let aFilterChanged = false;
+        const widths = new Map<number, number>();
 
         for (let changes of event.changes) {
 
@@ -1314,6 +1315,9 @@ class TableView extends HTMLElement implements DataSetView {
 
             let $header = this.$headers[column.dIndex];
             let $column = this.$columns[column.dIndex];
+
+            if (changes.widthChanged)  // by an undo or a redo, say
+                widths.set(column.dIndex, column.width);
 
             let viewport = this.viewport;
             let $cells  = $column.children;
@@ -1349,6 +1353,9 @@ class TableView extends HTMLElement implements DataSetView {
                 $label.setAttribute('aria-label', `${column.name === '' ? _('New column {0}', [column.dIndex - this.model.visibleRealColumnCount() + 1]) : column.name}`);
             }
         }
+
+        if (widths.size > 0)
+            this._setColumnWidths(widths);
 
         this.controller.enableDisableActions();
         this._updateViewRange();

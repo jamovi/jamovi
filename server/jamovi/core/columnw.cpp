@@ -662,6 +662,59 @@ void ColumnW::setLevels(const vector<LevelData> &newLevels)
     trimUnusedLevels();
 }
 
+void ColumnW::restoreLevels(const vector<LevelData> &oldLevels, const vector<int> &rowIndices, const vector<int> &rowValues)
+{
+    // for undo: puts back the levels there were, used or not, and the cells
+    // which had other values. the other cells keep the level they have
+
+    if ( ! hasLevels())
+        return;
+
+    _discardScratchColumn();
+
+    vector<int> values(rowCount());
+    for (int i = 0; i < rowCount(); i++)
+        values[i] = cellAt<int>(i);
+
+    if (dataType() == DataType::TEXT)
+    {
+        // the value of a text level is its position
+
+        map<string, int> positions;
+        for (int i = 0; i < oldLevels.size(); i++)
+            positions.emplace(oldLevels[i].svalue(), i);
+
+        const vector<LevelData> currentLevels = levels();
+        vector<int> recode(currentLevels.size(), INT_MIN);
+        for (int i = 0; i < currentLevels.size(); i++)
+        {
+            auto position = positions.find(currentLevels[i].svalue());
+            if (position != positions.end())
+                recode[i] = position->second;
+        }
+
+        for (int &value : values)
+        {
+            if (value != INT_MIN)
+                value = recode[value];
+        }
+    }
+
+    for (int i = 0; i < rowIndices.size(); i++)
+        values.at(rowIndices[i]) = rowValues[i];
+
+    clearLevels();
+    for (int i = 0; i < oldLevels.size(); i++)
+    {
+        const LevelData &level = oldLevels[i];
+        int value = (dataType() == DataType::TEXT) ? i : level.ivalue();
+        appendLevel(value, level.label(), level.svalue(), level.pinned());
+    }
+
+    for (int i = 0; i < rowCount(); i++)
+        setIValue(i, values[i], true);
+}
+
 void ColumnW::changeDMType(DataType::Type dataType, MeasureType::Type measureType)
 {
     if (measureType == MeasureType::NONE && dataType == DataType::NONE)
