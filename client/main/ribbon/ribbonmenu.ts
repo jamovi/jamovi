@@ -312,8 +312,38 @@ class RibbonMenu extends HTMLElement implements RibbonItem {
         return [];
     }
 
+    // its menu as a child of another (the More button's, while the ribbon
+    // has no room for it), beside the item there that it's opened from.
+    // it's placed in that menu, which only stays open while focus is in it
+    showMenuFrom(item: HTMLElement, parent: Menu, fromMouse=false) {
+        if (this.menu.isVisible() && this.menu.owner === item)
+            return;
+        this.menu.hide();
+        if (this.menu.parentElement !== parent)
+            this.menu.connect(parent);
+        this.menu.setOwner(item);
+        // as a submenu, the arrow back towards its parent leaves it too
+        const back = this.menu.sideBeside(item) === 'end' ? 'InlineArrowLeft' : 'InlineArrowRight';
+        this.menu.loop.exitKeys = [ ...RibbonMenu.exitKeys, back ];
+        this.menu.showBeside(item, { withMouse: fromMouse });
+    }
+
+    // back in the ribbon, from being a child of another menu
+    restoreMenu() {
+        if (this.menu.owner === this)
+            return;
+        this.menu.hide();
+        this.menu.connect();
+        this.menu.setOwner(this);
+        this.menu.loop.exitKeys = [ ...RibbonMenu.exitKeys ];
+    }
+
+    // its menu's, as Menu sets them
+    private static exitKeys = [ 'Escape', 'Alt+ArrowUp' ];
+
     positionMenu(fromMouse=false) {
-        let anchor = 'left';
+        this.restoreMenu();
+
         let rect = this.getBoundingClientRect();
         let x = rect.left + window.scrollX;
         let y = rect.top + window.scrollY + this.offsetHeight;
