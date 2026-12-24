@@ -36,10 +36,6 @@ multidict==7.1.0
     #   yarl
 nanomsg==1.0
     # via -r requirements.in
-numpy==2.5.2
-    # via
-    #   -r requirements.in
-    #   scipy
 openpyxl==3.1.5
     # via -r requirements.in
 packaging==26.3
@@ -67,8 +63,6 @@ pytest==9.1.1
 pytest-asyncio==1.4.0
     # via -r requirements.in
 pyyaml==6.0.3
-    # via -r requirements.in
-scipy==1.18.1
     # via -r requirements.in
 truststore==0.10.5
     # via -r requirements.in

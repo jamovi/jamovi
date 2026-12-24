@@ -6,11 +6,6 @@ import statistics as stats
 from datetime import datetime
 from datetime import timezone
 
-from numpy import quantile
-from scipy.stats import boxcox
-# numpy, scipy return numpy.float64's, so need to convert back to float
-from scipy.stats import rankdata
-
 from jamovi.core import DataType
 from jamovi.core import MeasureType
 from jamovi.server.compute import is_missing
@@ -22,6 +17,10 @@ from .funcmeta import column_wise_no_group_by
 from .funcmeta import row_wise_with_group_by
 from .funcmeta import returns
 from .funcmeta import levels
+
+from .numerics import boxcox_lambda
+from .numerics import quantile
+from .numerics import rank
 
 
 NaN = float('nan')
@@ -194,13 +193,13 @@ def NOTROW(index, arg0, *args):
 @column_wise
 def Q1(values: float):
     values = filter(lambda x: not math.isnan(x), values)
-    return float(quantile(list(values), 0.25))
+    return quantile(values, 0.25)
 
 
 @column_wise
 def Q3(values: float):
     values = filter(lambda x: not math.isnan(x), values)
-    return float(quantile(list(values), 0.75))
+    return quantile(values, 0.75)
 
 
 @row_wise
@@ -305,9 +304,7 @@ def VMAX(values: float):
 @column_wise
 def VBOXCOXLAMBDA(values: float):
     values = filter(lambda x: not math.isnan(x), values)
-    values = list(values)
-    # numpy returns numpy.float64, so need to convert back to float
-    return float(boxcox(values)[1])
+    return boxcox_lambda(list(values))
 
 
 @row_wise
@@ -483,7 +480,7 @@ def CONTAINS(index, item1: str, in1: str, *args: str, in2: str = '', in3: str = 
 @column_wise
 @returns(DataType.DECIMAL, MeasureType.CONTINUOUS)
 def RANK(var: float):
-    return rankdata(list(var), nan_policy='omit').tolist()
+    return rank(list(var))
 
 
 @column_wise_no_group_by
