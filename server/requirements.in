@@ -1,9 +1,7 @@
 Cython
 PyYAML
-numpy==2.5.2
-scipy==1.18.1
 pyarrow==26.0.1
-    # pinned to match the flatpak, which installs these as prebuilt wheels:
+    # pinned to match the flatpak, which installs this as a prebuilt wheel:
     # https://github.com/flathub/org.jamovi.jamovi/blob/master/org.jamovi.jamovi.yaml
     # any version here must have cp313 manylinux wheels for x86_64 AND aarch64
     # (the flatpak's freedesktop 25.08 runtime is python 3.13), as well as cp314
