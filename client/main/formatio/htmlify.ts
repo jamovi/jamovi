@@ -4,6 +4,8 @@
 // is styled inline, as that's all which survives a paste into word, gmail,
 // etc. the structure mirrors docxify.ts, so the two agree on what's produced
 
+import DOMPurify from 'dompurify';
+
 import { IElement, ITable, IRow, ICell, IImage, IPreformatted, IText, IVerbatimHtml, ITextChunk } from './hydrate';
 import { html2Chunks } from './hydrate';
 import { IReference } from '../references';
@@ -509,13 +511,13 @@ function generateText(text: IText, parent: HTMLElement, level: number, context: 
     parent.append(...refNumbers(text.refs, context));
 }
 
-// an Html result's content, dropped in verbatim (see IHydrateOptions.
+// an Html result's content, sanitised but otherwise verbatim (see IHydrateOptions.
 // verbatimHtml): unlike every other element here, nothing is rebuilt/
 // restyled to match the rest of the document, so whatever the source
 // markup/styling was survives the clipboard/html export as-is
 function generateVerbatimHtml(item: IVerbatimHtml, parent: HTMLElement, context: IContext): void {
-    const div = document.createElement('div');
-    div.innerHTML = item.content;
+    const div = parent.ownerDocument.createElement('div');
+    div.innerHTML = DOMPurify.sanitize(item.content, { FORCE_BODY: true, ADD_ATTR: [ 'target' ] });
     parent.appendChild(div);
     parent.append(...refNumbers(item.refs, context));
 }

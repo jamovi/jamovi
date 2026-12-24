@@ -689,6 +689,9 @@ function html2Paragraphs(content: string | Node[]): Array<IParagraph> {
             return;
 
         const element = node as Element;
+        if (element.matches('script, style'))
+            return;
+
         const tag = element.tagName;
         [ inline, block ] = deriveElementAttrs(element, inline, block);
 
@@ -758,6 +761,9 @@ function html2Elements(content: string): Array<IElement> {
             return;
 
         const element = node as Element;
+        if (element.matches('script, style'))
+            return;
+
         const tag = element.tagName;
         [ inline, block ] = deriveElementAttrs(element, inline, block);
 
