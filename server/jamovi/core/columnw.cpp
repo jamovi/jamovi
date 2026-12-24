@@ -1135,18 +1135,22 @@ void ColumnW::_discardScratchColumn()
     ds->discardScratchColumn(id());
 }
 
-void ColumnW::pickRows(const vector<string> &labels, bool missing, vector<char> &matches)
+void ColumnW::pickRows(const vector<string> &importValues, bool missing, vector<char> &matches)
 {
-    // marks the rows whose level is one of labels, and those with no value
-    // when missing is set
+    // marks the rows whose level has one of importValues, and those with no
+    // value when missing is set. an integer level's is its value, as levels()
+    // has it
 
-    set<string> picked(labels.begin(), labels.end());
+    set<string> picked(importValues.begin(), importValues.end());
     ColumnStruct *s = struc();
     Level *levels = _mm->resolve(s->levels);
     set<int> values;
     for (int i = 0; i < s->levelsUsed; i++)
-        if (picked.count(_mm->resolve(levels[i].label)))
+    {
+        string importValue = dataType() == DataType::TEXT ? _mm->resolve(levels[i].importValue) : to_string(levels[i].value);
+        if (picked.count(importValue))
             values.insert(levels[i].value);
+    }
 
     int n = std::min(rowCount(), (int)matches.size());
     for (int i = 0; i < n; i++)

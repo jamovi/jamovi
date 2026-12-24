@@ -81,7 +81,7 @@ class TableView extends HTMLElement implements DataSetView {
     _filtersShown = false;  // a box under each column header, for a term per column
     _terms = new Map<number, string>();  // column id to its term, as typed
     _termsWhole = new Set<number>();  // the column ids whose term matches the whole cell
-    _picks = new Map<number, { labels: Set<string>, missing: boolean }>();  // level columns with something unticked: what's ticked
+    _picks = new Map<number, { importValues: Set<string>, missing: boolean }>();  // level columns with something unticked: what's ticked
     _searchRequest: number;
     _searchesRunning = 0;  // sent, but not answered yet
     _searchOpen = false;
@@ -837,7 +837,7 @@ class TableView extends HTMLElement implements DataSetView {
         let current = this.model.attributes.search;
         let terms: SearchTerm[] = [ ...this._terms ].filter(([ , term ]) => term !== '').map(([ columnId, term ]) => ({ columnId, text: term, whole: this._termsWhole.has(columnId) }));  // each box has its own mode
         for (let [ columnId, pick ] of this._picks)
-            terms.push({ columnId, text: '', whole: false, labels: [ ...pick.labels ], missing: pick.missing });
+            terms.push({ columnId, text: '', whole: false, importValues: [ ...pick.importValues ], missing: pick.missing });
         // nothing to end (a search still running isn't the current one yet)
         if (this._searchesRunning === 0 && text === '' && current.text === '' && terms.length === 0 && (current.terms ?? [ ]).length === 0) {
             this.classList.remove('search-pending');
@@ -3590,7 +3590,7 @@ class TableView extends HTMLElement implements DataSetView {
     _updateLevelBox($cell: HTMLElement, column: Column) {
         // 'All', the first level ticked and '+N' for the rest, or 'None'
         let pick = this._picks.get(column.id);
-        let ticked = pick ? column.levels.map(level => level.label).filter(label => pick.labels.has(label)) : [ ];
+        let ticked = pick ? column.levels.filter(level => pick.importValues.has(level.importValue)).map(level => level.label) : [ ];
         if (pick?.missing)
             ticked.push(_('(Missing)'));
         let $pick = $cell.querySelector<HTMLElement>('.jmv-filter-levels')!;
@@ -3606,14 +3606,15 @@ class TableView extends HTMLElement implements DataSetView {
         // the column's levels to tick, with how many rows each has
         let column = this.model.getColumnById(columnId);
         let levels = column.levels.map(level => level.label as string);
+        let importValues = column.levels.map(level => level.importValue);  // the levels are ticked by these, as their labels can change
 
         let $find = h('input', { class: 'jmv-level-list-find', spellcheck: 'false', autocomplete: 'off', placeholder: levels.length > 8 ? _('Search {0} levels', [ levels.length ]) : _('Search levels'), 'aria-label': _('Search the levels') }) as HTMLInputElement;
         let $items = h('div', { class: 'jmv-level-list-items' });
         let $hint = h('div', { class: 'jmv-level-list-hint' });
         let $all = h('button', { class: 'jmv-level-list-action' });
         let $clear = h('button', { class: 'jmv-level-list-action' }, _('Clear'));
-        let item = (label: string, text: string, missing = false) => {
-            let $box = h('input', { type: 'checkbox', 'data-label': label }) as HTMLInputElement;
+        let item = (importValue: string, text: string, missing = false) => {
+            let $box = h('input', { type: 'checkbox', 'data-import-value': importValue }) as HTMLInputElement;
             if (missing)
                 $box.dataset.missing = '1';
             let $item = h('label', { class: 'jmv-level-list-item' + (missing ? ' missing' : '') }, $box,
@@ -3621,7 +3622,7 @@ class TableView extends HTMLElement implements DataSetView {
                 h('span', { class: 'jmv-level-list-count' }));
             return $item;
         };
-        let $levelItems = levels.map(label => item(label, label));
+        let $levelItems = levels.map((label, i) => item(importValues[i], label));
         let $missing = item('', _('(Missing)'), true);
         $items.append(...$levelItems);
         let $missingGroup = h('div', { class: 'jmv-level-list-missing' }, h('div', { class: 'jmv-level-list-sep' }), $missing);
@@ -3634,14 +3635,14 @@ class TableView extends HTMLElement implements DataSetView {
         let show = () => {
             let pick = this._picks.get(columnId);
             for (let $box of boxes())
-                $box.checked = ! pick || ($box.dataset.missing ? pick.missing : pick.labels.has($box.dataset.label ?? ''));
+                $box.checked = ! pick || ($box.dataset.missing ? pick.missing : pick.importValues.has($box.dataset.importValue ?? ''));
         };
-        let set = (labels: Set<string>, missing: boolean) => {
+        let set = (ticked: Set<string>, missing: boolean) => {
             // everything ticked is no search at all
-            if (missing && levels.every(label => labels.has(label)))
+            if (missing && importValues.every(importValue => ticked.has(importValue)))
                 this._picks.delete(columnId);
             else
-                this._picks.set(columnId, { labels, missing });
+                this._picks.set(columnId, { importValues: ticked, missing });
             show();
             this._updateLevelBox($cell, column);
             this._updateSearch();
@@ -3668,22 +3669,22 @@ class TableView extends HTMLElement implements DataSetView {
         $items.addEventListener('change', (event) => {
             let $box = event.target as HTMLInputElement;
             let pick = this._picks.get(columnId);
-            let labels = new Set(pick ? pick.labels : levels);
+            let ticked = new Set(pick ? pick.importValues : importValues);
             if ($box.checked)
-                labels.add($box.dataset.label ?? '');
+                ticked.add($box.dataset.importValue ?? '');
             else
-                labels.delete($box.dataset.label ?? '');
-            set(labels, pick ? pick.missing : true);
+                ticked.delete($box.dataset.importValue ?? '');
+            set(ticked, pick ? pick.missing : true);
         });
         $missing.addEventListener('change', () => {
             let pick = this._picks.get(columnId);
-            set(new Set(pick ? pick.labels : levels), ($missing.querySelector('input') as HTMLInputElement).checked);
+            set(new Set(pick ? pick.importValues : importValues), ($missing.querySelector('input') as HTMLInputElement).checked);
         });
         $all.addEventListener('click', () => {
             if ($find.value === '')
-                set(new Set(levels), true);
+                set(new Set(importValues), true);
             else
-                set(new Set(shown().map($item => ($item.querySelector('input') as HTMLInputElement).dataset.label ?? '')), false);
+                set(new Set(shown().map($item => ($item.querySelector('input') as HTMLInputElement).dataset.importValue ?? '')), false);
         });
         $clear.addEventListener('click', () => set(new Set(), false));
         $find.addEventListener('input', narrow);

@@ -105,7 +105,7 @@ class DataSetModel:
         self._filters_visible = True
         self._sort_keys = [ ]
         self._search = None  # only for this session; not saved, nor undoable
-        self._search_terms: list[tuple] = [ ]  # likewise: (column id, text, whole cell, ticked labels or None, missing ticked), all must match
+        self._search_terms: list[tuple] = [ ]  # likewise: (column id, text, whole cell, ticked levels' import values or None, missing ticked), all must match
         self._view_order_valid = False
         self._view_order_rebuild = True
         self._view_order_stale = False

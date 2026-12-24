@@ -93,9 +93,9 @@ class DataSet(Protocol):
         they're displayed. sort_keys are (column id, descending) pairs,
         ex_filtered omits filtered rows, and search (text, column ids, whole
         cell) omits rows not matching, as do terms (column id, text, whole
-        cell), all of which must match; a term with (labels, missing) after it
-        matches the rows with one of those level labels, or no value when
-        missing is set. returns whether it changed"""
+        cell), all of which must match; a term with (import values, missing)
+        after it matches the rows whose level has one of those, or no value
+        when missing is set. returns whether it changed"""
         raise NotImplementedError
 
     @abstractmethod

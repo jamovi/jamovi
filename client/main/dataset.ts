@@ -148,7 +148,7 @@ export interface SearchTerm {
     columnId: number,
     text: string,
     whole: boolean,
-    labels?: string[],  // a level list: the ticked levels' labels
+    importValues?: string[],  // a level list: the ticked levels' import values, which a relabel doesn't change
     missing?: boolean  // and whether rows with no value match
 }
 
@@ -369,7 +369,7 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
 
     _readSearchPB(searchPB: any): ViewSearch {
         let terms = (searchPB?.terms ?? [ ]).map(term => term.levels
-            ? { columnId: term.columnId, text: term.text, whole: term.whole, labels: [ ...term.labels ], missing: term.missing }
+            ? { columnId: term.columnId, text: term.text, whole: term.whole, importValues: [ ...term.importValues ], missing: term.missing }
             : { columnId: term.columnId, text: term.text, whole: term.whole });
         let matches = searchPB?.matches ?? 0;
         if ( ! searchPB || ! searchPB.text)
@@ -424,9 +424,9 @@ class DataSetModel<M extends DataSetModelData> extends EventMap<M> {
             termPB.columnId = term.columnId;
             termPB.text = term.text;
             termPB.whole = term.whole;
-            if (term.labels) {
+            if (term.importValues) {
                 termPB.levels = true;
-                termPB.labels = term.labels;
+                termPB.importValues = term.importValues;
                 termPB.missing = term.missing ?? false;
             }
             return termPB;
