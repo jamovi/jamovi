@@ -482,13 +482,13 @@ vector<char> DataSetW::searchRows(const string &search, const vector<int> &colum
     return matches;
 }
 
-vector<int> DataSetW::countLevels(int columnId, bool exFiltered, const string &search, const vector<int> &searchColumnIds, bool searchWhole, const vector<int> &termIds, const vector<string> &termTexts, const vector<bool> &termWhole, const vector<bool> &termPick, const vector<vector<string>> &termLabels, const vector<bool> &termMissing)
+vector<int> DataSetW::countLevels(int columnId, bool exFiltered, const string &search, const vector<int> &searchColumnIds, bool searchWhole, const vector<int> &termIds, const vector<string> &termTexts, const vector<bool> &termWhole, const vector<bool> &termPick, const vector<vector<string>> &termImportValues, const vector<bool> &termMissing)
 {
     // each level's number of rows matching the search and terms given (the
     // caller leaves out the column's own), in level order, then the rows
     // with no value
 
-    vector<char> matches = matchRows(search, searchColumnIds, searchWhole, termIds, termTexts, termWhole, termPick, termLabels, termMissing);
+    vector<char> matches = matchRows(search, searchColumnIds, searchWhole, termIds, termTexts, termWhole, termPick, termImportValues, termMissing);
     int nRows = rowCount();
     vector<char> include(nRows, 1);
     for (int rowNo = 0; rowNo < nRows; rowNo++)
@@ -496,7 +496,7 @@ vector<int> DataSetW::countLevels(int columnId, bool exFiltered, const string &s
     return getColumnById(columnId).countLevels(include);
 }
 
-vector<char> DataSetW::matchRows(const string &search, const vector<int> &searchColumnIds, bool searchWhole, const vector<int> &termIds, const vector<string> &termTexts, const vector<bool> &termWhole, const vector<bool> &termPick, const vector<vector<string>> &termLabels, const vector<bool> &termMissing)
+vector<char> DataSetW::matchRows(const string &search, const vector<int> &searchColumnIds, bool searchWhole, const vector<int> &termIds, const vector<string> &termTexts, const vector<bool> &termWhole, const vector<bool> &termPick, const vector<vector<string>> &termImportValues, const vector<bool> &termMissing)
 {
     // the search, and each column's term: a row must match them all.
     // empty when there's nothing to match
@@ -510,7 +510,7 @@ vector<char> DataSetW::matchRows(const string &search, const vector<int> &search
         {
             // a level list: the ticked levels, even none (which matches nothing)
             term.assign(rowCount(), 0);
-            getColumnById(termIds[i]).pickRows(termLabels[i], termMissing[i], term);
+            getColumnById(termIds[i]).pickRows(termImportValues[i], termMissing[i], term);
         }
         else
         {
@@ -528,7 +528,7 @@ vector<char> DataSetW::matchRows(const string &search, const vector<int> &search
     return matches;
 }
 
-bool DataSetW::refreshViewOrder(const vector<int> &columnIds, const vector<bool> &descending, bool exFiltered, const string &search, const vector<int> &searchColumnIds, bool searchWhole, const vector<int> &termIds, const vector<string> &termTexts, const vector<bool> &termWhole, const vector<bool> &termPick, const vector<vector<string>> &termLabels, const vector<bool> &termMissing)
+bool DataSetW::refreshViewOrder(const vector<int> &columnIds, const vector<bool> &descending, bool exFiltered, const string &search, const vector<int> &searchColumnIds, bool searchWhole, const vector<int> &termIds, const vector<string> &termTexts, const vector<bool> &termWhole, const vector<bool> &termPick, const vector<vector<string>> &termImportValues, const vector<bool> &termMissing)
 {
     // the view order is the data set rows displayed, in the order they're
     // displayed; exFiltered omits filtered rows. ties retain the data set
@@ -536,7 +536,7 @@ bool DataSetW::refreshViewOrder(const vector<int> &columnIds, const vector<bool>
 
     int nRows = rowCount();
 
-    vector<char> matches = matchRows(search, searchColumnIds, searchWhole, termIds, termTexts, termWhole, termPick, termLabels, termMissing);
+    vector<char> matches = matchRows(search, searchColumnIds, searchWhole, termIds, termTexts, termWhole, termPick, termImportValues, termMissing);
 
     vector<int> rows;
     rows.reserve(nRows);
@@ -557,7 +557,7 @@ bool DataSetW::refreshViewOrder(const vector<int> &columnIds, const vector<bool>
     return setViewOrder(rows);
 }
 
-bool DataSetW::updateViewOrder(bool exFiltered, const string &search, const vector<int> &searchColumnIds, bool searchWhole, const vector<int> &termIds, const vector<string> &termTexts, const vector<bool> &termWhole, const vector<bool> &termPick, const vector<vector<string>> &termLabels, const vector<bool> &termMissing)
+bool DataSetW::updateViewOrder(bool exFiltered, const string &search, const vector<int> &searchColumnIds, bool searchWhole, const vector<int> &termIds, const vector<string> &termTexts, const vector<bool> &termWhole, const vector<bool> &termPick, const vector<vector<string>> &termImportValues, const vector<bool> &termMissing)
 {
     // rows remain where they're displayed; rows no longer displayed are
     // dropped, and newly displayed rows go last. rows edited so they no
@@ -583,7 +583,7 @@ bool DataSetW::updateViewOrder(bool exFiltered, const string &search, const vect
         }
     }
 
-    vector<char> matches = matchRows(search, searchColumnIds, searchWhole, termIds, termTexts, termWhole, termPick, termLabels, termMissing);
+    vector<char> matches = matchRows(search, searchColumnIds, searchWhole, termIds, termTexts, termWhole, termPick, termImportValues, termMissing);
 
     for (int rowNo = 0; rowNo < nRows; rowNo++)
     {

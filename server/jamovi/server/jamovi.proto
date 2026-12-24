@@ -663,8 +663,8 @@ message DataSetSchema {
             int32 columnId = 1;
             string text = 2;
             bool whole = 3;
-            bool levels = 4;  // a level list: matches the rows with one of labels
-            repeated string labels = 5;
+            bool levels = 4;  // a level list: matches the rows with one of the ticked levels
+            repeated string importValues = 5;  // the ticked levels', which a relabel doesn't change
             bool missing = 6;  // and the rows with no value
         }
         repeated Term terms = 5;  // per column; a row must match every one
