@@ -752,6 +752,12 @@ Analysis <- R6::R6Class('Analysis',
                     on.exit(options(old), add=TRUE)
                 }
 
+                # on macOS, ragg doesn't draw helvetica (the default font)
+                # below 8px, so draw at 144 ppi or more. we scale by a whole
+                # number, so the client shrinks the image evenly
+                if (Sys.info()['sysname'] == 'Darwin' && ppi < 144)
+                    ppi <- ppi * ceiling(144 / ppi)
+
                 multip <- ppi / 72
 
                 grType <- 'cairo'
