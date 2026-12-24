@@ -161,10 +161,21 @@ export class Analysis {
     setOptions(values) {
         if (this.options.setValues(values)) {
             this.enabled = true;
-            this.revision++;
-            if (this._parent !== null)
-                this._parent._notifyOptionsChanged(this);
+            this._optionsChanged();
         }
+    }
+
+    setOptionsFromResults(values) {
+        const allowed = Object.entries(values).filter(([ name ]) =>
+            name.startsWith('results/') || (this.enabled && ! this.options.isAction(name)));
+        if (this.options.setValues(Object.fromEntries(allowed)))
+            this._optionsChanged();
+    }
+
+    _optionsChanged() {
+        this.revision++;
+        if (this._parent !== null)
+            this._parent._notifyOptionsChanged(this);
     }
 
     enable() {

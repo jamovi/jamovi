@@ -203,6 +203,8 @@ class Analysis:
             # otherwise use options from analysis
             results.options.CopyFrom(self.options.as_pb())
 
+        results.enabled = self.enabled
+        results.arbitraryCode = self.arbitrary_code
         results.dependsOn = self.depends_on
         results.index = self.parent.index_of(self) + 1
 
