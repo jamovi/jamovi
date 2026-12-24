@@ -2,10 +2,6 @@
 from datetime import datetime
 import math
 
-from openpyxl import load_workbook
-from openpyxl import Workbook
-from openpyxl.utils import get_column_letter
-
 from jamovi.server.datasetmodel import DataSetModel
 
 from .reader import Reader
@@ -27,6 +23,10 @@ def read(data, path, prog_cb, *, settings, **_):
 
 
 def write(data: DataSetModel, path, prog_cb):
+
+    # slow to load, so not loaded until needed
+    from openpyxl import Workbook
+    from openpyxl.utils import get_column_letter
 
     wb = Workbook()
     ws = wb.active
@@ -107,6 +107,9 @@ class XLSXReader(Reader):
         self._row_no = 0
 
     def open(self, path):
+
+        # slow to load, so not loaded until needed
+        from openpyxl import load_workbook
 
         self._file = open(path, 'rb')
         wb = load_workbook(self._file, read_only=True, data_only=True)

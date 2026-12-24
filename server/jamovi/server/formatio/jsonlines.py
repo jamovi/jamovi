@@ -1,7 +1,6 @@
 
 import re
 import json
-import chardet
 import os
 import math
 
@@ -124,6 +123,9 @@ class JSONLinesReader(Reader):
         if path[-4:].lower() == '.csv':
             return False
 
+        # slow to load, so not loaded until needed
+        import chardet
+
         with open(path, mode='rb') as file:
             byts = file.read(4096)
             det = chardet.detect(byts)
@@ -154,6 +156,9 @@ class JSONLinesReader(Reader):
         self._text_stream = None
 
     def open(self, path):
+        # slow to load, so not loaded until needed
+        import chardet
+
         self.set_total(os.stat(path).st_size)
         try:
             self._file = open(path, mode='rb')
