@@ -1,7 +1,6 @@
 
 from math import isnan
 from itertools import islice
-from ezodf import opendoc, newdoc, Table
 
 from jamovi.core import DataType
 from jamovi.server.datasetmodel import DataSetModel
@@ -24,6 +23,9 @@ def read(data, path, prog_cb, *, settings, **kwargs):
 
 
 def write(data: DataSetModel, path, prog_cb):
+
+    # slow to load, so not loaded until needed
+    from ezodf import newdoc, Table
 
     spreadsheet = newdoc(doctype = "ods", filename = path)
 
@@ -85,6 +87,9 @@ class ODSReader(Reader):
         self._row_count = 0
 
     def open(self, path):
+        # slow to load, so not loaded until needed
+        from ezodf import opendoc
+
         doc = opendoc(path)
         self._sheet = doc.sheets[0]
 

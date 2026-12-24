@@ -6,7 +6,6 @@ import os
 import csv
 import math
 from io import TextIOWrapper
-import chardet
 import logging
 
 from .reader import Reader
@@ -79,6 +78,9 @@ class CSVReader(Reader):
         self._text_stream = None
 
     def open(self, path):
+
+        # slow to load, so not loaded until needed
+        import chardet
 
         self.set_total(os.stat(path).st_size)
 
