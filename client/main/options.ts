@@ -661,6 +661,10 @@ export class Options {
         return this._options[name];
     }
 
+    isAction(name: string): boolean {
+        return this._options[name]?._template.type === 'Action';
+    }
+
     setProperty(name, property, key, value) {
         let option = this._options[name];
 

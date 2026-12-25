@@ -708,7 +708,7 @@ class ResultsPanel extends EventDistributor {
                     break;
                 case 'setOption':
                     options[eventData.name] = eventData.value;
-                    analysis.setOptions(options);
+                    analysis.setOptionsFromResults(options);
                     break;
                 case 'setParam':
                     let address = flatten(eventData.address);
@@ -721,7 +721,7 @@ class ResultsPanel extends EventDistributor {
                         let path = root + '/' + optionName;
                         options[path] = value;
                     }
-                    analysis.setOptions(options);
+                    analysis.setOptionsFromResults(options);
 
                     if (annotationName !== null)
                         analysis.annotationChanged(this, annotationName);
