@@ -93,6 +93,44 @@ export function convertReferences(template: Template, value: unknown, convert: C
     }
 }
 
+/**
+ * Applied to each Level's value by convertLevels(), whether or not one is
+ * set, with the reference in the Variable it's a level of (null, if that's
+ * not set, or can't be told)
+ */
+export type ConvertLevel = (level: unknown, variable: Reference | null) => unknown;
+
+/**
+ * A new value: value, a value of an option of the given template, with
+ * convert() applied to the value of each Level in it. A Level names its
+ * variable's option, as '(dep)', whose reference is variableOf('(dep)'), or
+ * else its variable is beside, the one in the same Group. value is left as
+ * it is. The server's Option.convert_levels() is the same.
+ */
+export function convertLevels(template: Template, value: unknown, convert: ConvertLevel,
+        variableOf: (binding: string) => Reference | null, beside: Reference | null = null): unknown {
+    switch (template.type) {
+        case 'Level':
+            return convert(value, typeof template.variable === 'string' ? variableOf(template.variable) : beside);
+        case 'Array':
+            return convertItems(value, (item) => convertLevels(template.template, item, convert, variableOf));
+        case 'Group': {
+            if ( ! isValues(value))
+                return value;
+            const variables = template.elements.filter((element: Template) => element.type === 'Variable');
+            const only = variables.length === 1 ? value[variables[0].name] : null;
+            const converted = { ...value };
+            for (const element of template.elements) {
+                if (element.name in value)
+                    converted[element.name] = convertLevels(element, value[element.name], convert, variableOf, isReference(only) ? only : null);
+            }
+            return converted;
+        }
+        default:
+            return value;
+    }
+}
+
 /** The column references in value, a value of an option of the given template */
 export function getReferences(template: Template, value: unknown): Reference[] {
     const references: Reference[] = [ ];
@@ -627,7 +665,7 @@ export class Options {
             const label = option.getValue();
             if (option._template.type !== 'Level' || label === null || name in values)
                 continue;
-            const variable = this._levelVariable(name);
+            const variable = this._variableNamed(option._template.variable, name);
             if (variable === null)
                 continue;
             const reference = values[variable];
@@ -643,10 +681,10 @@ export class Options {
         }
     }
 
-    /** the name of the Variable option that an option, a Level, names as its
-     * own, as '(dep)', or null. An addon's names one of the addon's */
-    _levelVariable(name: string): string | null {
-        const binding = this._options[name]._template.variable;
+    /** the name of the Variable option that a Level in the option called name
+     * names as its variable, as '(dep)', or null. An addon's names one of the
+     * addon's */
+    _variableNamed(binding: unknown, name: string): string | null {
         if (typeof binding !== 'string')
             return null;
         const prefix = name.startsWith('addons/') ? name.substring(0, name.lastIndexOf('/') + 1) : '';
