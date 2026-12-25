@@ -101,6 +101,7 @@ function allFunctions(functionsContent) : Descriptions {
         { name: 'MAXABSIQR', label: 'MAXABSIQR( variable 1, variable 2, … )', content: _('Convenience short-hand for MAX(ABSIQR( variable 1, variable 2, … ))') },
         { name: 'MAXABSZ', label: 'MAXABSZ( variable 1, variable 2, …, group_by=0 )', content: _('Convenience short-hand for MAX(ABSZ( variable 1, variable 2, … ))') },
         { name: 'MEAN', label: 'MEAN( <i>number 1, number 2, …</i>, ignore_missing=0, min_valid=0 )', content: _('Returns the mean of a set of numbers.') },
+        { name: 'MED', label: 'MED( <i>number 1, number 2, …</i>, ignore_missing=0, min_valid=0 )', content: _('Returns the median of a set of numbers.') },
         { name: 'MIN', label: 'MIN( <i>variable</i> )', content: _('Returns the smallest value of a set of numbers.') },
         { name: 'RANK', label: 'RANK( <i>variable</i> )', content: _('Ranks each value') },
         { name: 'ROUND', label: 'ROUND( <i>variable</i>, digits=0 )', content: _('Rounds each value') },
