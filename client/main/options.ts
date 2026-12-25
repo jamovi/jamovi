@@ -157,34 +157,17 @@ export function getReferences(template: Template, value: unknown): Reference[] {
 class Option<T=any> {
     _value: T;
     _template: { [property: string]: any};
-    _templateOverride: { [property: string]: any};
     _isLeaf: boolean;
     _initialized: boolean;
     children: Option[];
 
     constructor(template, value: T, isLeaf: boolean) {
         this._template = template;
-        this._templateOverride = { };
         this._isLeaf = isLeaf;
         this._initialized = false;
 
         if (this._isLeaf)
             this.setValue(value);
-    }
-
-    setProperty(property: string, value: any) {
-        if (value === this._template[property])
-            delete this._templateOverride[property];
-        else
-            this._templateOverride[property] = value;
-    }
-
-    getProperty(property: string) {
-        let value = this._templateOverride[property];
-        if (value === undefined)
-            value = this._template[property];
-
-        return value;
     }
 
     getValue(): T {
@@ -277,7 +260,6 @@ class Option<T=any> {
 
     _createChildren?(value:T): void;
     _updateChildren?(value:T): boolean;
-    getChild?(key: number | string): Option;
 
     getAssignedColumns() {
         return [...new Set(getReferences(this._template, this.getValue()))];
@@ -402,10 +384,6 @@ class Group extends Option<{ [name:string]: any }> {
         this._indexedChildren = newIndexedChildren;
         return changed;
     }
-
-    override getChild(name: string) {
-        return this._indexedChildren[name];
-    }
 }
 
 class Pair extends Group {
@@ -453,10 +431,6 @@ class ArrayOption extends Option<any[]> {
         }
 
         return changed;
-    }
-
-    override getChild(index: number) {
-        return this.children[index];
     }
 }
 
@@ -735,23 +709,6 @@ export class Options {
         const prefix = name.startsWith('addons/') ? name.substring(0, name.lastIndexOf('/') + 1) : '';
         const variable = prefix + binding.replace(/^[( ]+|[) ]+$/g, '');
         return this._options[variable]?._template.type === 'Variable' ? variable : null;
-    }
-
-    setProperty(name, property, key, value) {
-        let option = this._options[name];
-
-        for (let i = 0; i < key.length; i++) {
-            if ( ! option.getChild)
-                return false;
-
-            option = option.getChild(key[i]);
-            if ( ! option)
-                return false;
-        }
-
-        option.setProperty(property, value);
-
-        return true;
     }
 
     getHeading(): string | null {
