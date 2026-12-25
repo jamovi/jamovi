@@ -45,6 +45,16 @@ ADDON_NOTICES = (ADDONS_SKIPPED,)
 ConvertReference = Callable[[Reference], Reference | None]
 
 
+# applied to the value of each Level in an option (see
+# Option.convert_levels()), whether or not one is set: its new value. it's
+# given the value, the reference in the Variable it's a level of (None, if
+# that's not set, or can't be told), and the Level's definition
+ConvertLevel = Callable[[Any, Reference | None, dict], Any]
+
+# the reference in the Variable a Level names, as '(dep)', or None
+VariableOf = Callable[[str], Reference | None]
+
+
 def write_value_to_pb(value, pb):
     if value is True:
         pb.o = TRUE
@@ -130,6 +140,15 @@ class Option:
         reference, or None to take it out, and what else goes with it then
         depends on the type (see each). Anything in value that isn't a
         reference is kept, and value is left as it is."""
+        return value
+
+    def convert_levels(self, value: Any, convert: ConvertLevel, variable_of: VariableOf,
+                       beside: Reference | None = None) -> Any:
+        """A new value: value, a value of this option's type, with convert()
+        applied to each Level's value in it. A Level names its variable's
+        option, whose reference is variable_of(its name), or else its
+        variable is beside, the one in the same Group. value is left as it
+        is"""
         return value
 
     def get_references(self) -> set[Reference]:
@@ -277,6 +296,16 @@ class OptionPairs(Option):
         return _convert_items(value, lambda pair: _convert_pair(pair, convert))
 
 
+class OptionLevel(Option):
+    # a level of a variable, by its label, or None for the default level (see
+    # Analysis.to_engine()). it isn't a reference to the variable's column:
+    # its Variable is
+    def convert_levels(self, value, convert, variable_of, beside=None):
+        binding = self.defn.get('variable')
+        variable = beside if binding is None else variable_of(binding)
+        return convert(value, variable, self.defn)
+
+
 class OptionFile(Option):
     # a list of { id, filename } (always a list, even when not multiple --
     # only jmvcore's OptionFile collapses a single file to a singleton). id
@@ -340,6 +369,12 @@ class OptionArray(Option):
         item = create_option(self.defn['template'])
         return [ item.convert_references(item_value, convert) for item_value in value ]
 
+    def convert_levels(self, value, convert, variable_of, beside=None):
+        if not isinstance(value, list):
+            return value
+        item = create_option(self.defn['template'])
+        return [ item.convert_levels(item_value, convert, variable_of) for item_value in value ]
+
 
 class OptionGroup(Option):
     # a value for each of its elements, of the element's type, by name. a
@@ -355,6 +390,21 @@ class OptionGroup(Option):
                 converted[name] = element.convert_references(value[name], convert)
         return converted
 
+    def convert_levels(self, value, convert, variable_of, beside=None):
+        if not isinstance(value, dict):
+            return value
+        # a Level which doesn't name its variable goes with the one here, if
+        # there is only one
+        variables = [ elem_defn.get('name') for elem_defn in self.defn['elements'] if elem_defn['type'] == 'Variable' ]
+        beside = value.get(variables[0]) if len(variables) == 1 else None
+        converted = dict(value)
+        for elem_defn in self.defn['elements']:
+            name = elem_defn.get('name')
+            if name in value:
+                element = create_option(elem_defn)
+                converted[name] = element.convert_levels(value[name], convert, variable_of, beside)
+        return converted
+
 
 OptionTypes = {
     'Variable': OptionVariable,
@@ -363,6 +413,7 @@ OptionTypes = {
     'Terms': OptionTerms,
     'Pair': OptionPair,
     'Pairs': OptionPairs,
+    'Level': OptionLevel,
     'Array': OptionArray,
     'Group': OptionGroup,
     'File': OptionFile,
@@ -376,6 +427,15 @@ def create_option(defn):
     return option
 
 
+def _has_levels(defn) -> bool:
+    # whether an option of this definition is a Level, or has one in it
+    if defn['type'] == 'Array':
+        return _has_levels(defn['template'])
+    if defn['type'] == 'Group':
+        return any(map(_has_levels, defn['elements']))
+    return defn['type'] == 'Level'
+
+
 class Options:
 
     @staticmethod
@@ -383,6 +443,14 @@ class Options:
 
         options = Options()
         options._pb.hasNames = True
+
+        # whether the analysis is given the levels treated as missing. it's
+        # its own first option which says (as the compiler has it), and its
+        # addons are given the same data
+        data_defn = next(iter(options_defn), None)
+        options.requires_missings = (data_defn is not None
+            and data_defn.get('type') == 'Data'
+            and data_defn.get('requiresMissings') is True)
 
         for opt_defn in options_defn:
 
@@ -409,6 +477,7 @@ class Options:
     def __init__(self):
         self._options = { }
         self._pb = AnalysisOptions()
+        self.requires_missings = False
 
     def reset(self):
         for i in range(len(self._pb.names)):
@@ -533,6 +602,34 @@ class Options:
             option.attach(pb.options[i])
             option.convert_value(convert)
 
+    def convert_levels(self, convert: ConvertLevel, pb: AnalysisOptions | None = None, prefix: str = ''):
+        """Converts the value of each Level in pb, in place: these options,
+        or a copy of them, with the references as they're held. prefix is
+        for a copy of an addon's, named as the addon knows them (see
+        addon_pb())"""
+        if pb is None:
+            pb = self._pb
+        pbs = dict(zip(pb.names, pb.options))
+        for name, option_pb in pbs.items():
+            option = self._options.get(prefix + name)
+            if option is None or not _has_levels(option.defn):
+                continue
+
+            # an addon's Level names one of the addon's own options
+            addon = name[:name.rindex('/') + 1] if name.startswith(ADDONS_PREFIX) else ''
+
+            def variable_of(binding):
+                variable_name = addon + binding.strip('() ')
+                variable = self._options.get(prefix + variable_name)
+                if variable is None or variable.type != 'Variable' or variable_name not in pbs:
+                    return None
+                return read_value_from_pb(pbs[variable_name])
+
+            value = read_value_from_pb(option_pb)
+            converted = create_option(option.defn).convert_levels(value, convert, variable_of)
+            if converted != value:
+                write_value_to_pb(converted, option_pb)
+
     def from_engine(self, echo: AnalysisOptions, sent: AnalysisOptions, held: AnalysisOptions,
                     reference: Callable[[str], Reference]):
         """Converts echo, the options the engine gave back, in place, from
@@ -589,19 +686,22 @@ class Options:
                 self._options.pop(opt_name, None)
 
     def addon_pb(self, ns, name, allowed: Callable[[Reference], bool] | None = None,
-                 convert: ConvertReference | None = None):
+                 convert: ConvertReference | None = None,
+                 convert_level: ConvertLevel | None = None):
         # the options of an addon, named as the addon knows them. an addon
         # may only use the variables its parent uses, so any others are
         # removed (from what is returned, not from the options themselves,
         # so they reappear if the parent takes them up again). allowed says
-        # which (by default, the references its parent holds), and convert
-        # then converts the rest, as for the engine
+        # which (by default, the references its parent holds), and
+        # convert_level and convert then convert the levels, and the rest of
+        # the references, as for the engine
         prefix = addon_prefix(ns, name)
         if allowed is None:
             parents = self.get_references(include_addons=False)
             allowed = parents.__contains__
         pb = AnalysisOptions()
         pb.hasNames = True
+        options = [ ]
         for i, opt_name in enumerate(self._pb.names):
             if opt_name in SETTINGS:
                 pb.names.append(opt_name)
@@ -616,8 +716,13 @@ class Options:
                 option = create_option(self._options[opt_name].defn)
                 option.attach(opt_pb)
                 option.prune_using(allowed)
-                if convert is not None:
-                    option.convert_value(convert)
+                options.append(option)
+        if convert_level is not None:
+            # (while the variables are as they're held)
+            self.convert_levels(convert_level, pb, prefix)
+        if convert is not None:
+            for option in options:
+                option.convert_value(convert)
         return pb
 
     def file_ids(self, pb: AnalysisOptions | None = None):

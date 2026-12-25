@@ -17,9 +17,17 @@ import type { ColumnType } from './dataset';
 
 export type ColumnReference = number | string;
 
+export interface ReferencedColumn {
+    id: number;
+    name: string;
+    columnType: ColumnType;
+    /** none, if it's continuous, say */
+    levels?: { label: string }[] | null;
+}
+
 /** The data set, as references see it (DataSetViewModel) */
 export interface ReferencedColumns {
-    getColumnById(id: number): { id: number, name: string, columnType: ColumnType } | undefined;
+    getColumnById(id: number): ReferencedColumn | undefined;
     /** the column with this name, unless it's virtual */
     getColumnByName(name: string): { id: number, name: string } | undefined;
     /** the name of a column gone in this session */

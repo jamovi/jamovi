@@ -128,7 +128,7 @@ export class AnalysisResources extends EventEmitter {
             },
 
             onOptionsChanged: data => {
-                this.analysis.setOptions(this._fromPanel(data.values));
+                this._changeOptions(data.values);
 
                 for (let name in data.properties) {
                     let pData = data.properties[name];
@@ -278,6 +278,18 @@ export class AnalysisResources extends EventEmitter {
     // the options the panel changed, with ids for names
     _fromPanel(values: { [name: string]: any }) {
         return this.analysis.options.fromPanel(values, this.dataSetModel, this.given);
+    }
+
+    // changes the options as the panel did
+    _changeOptions(values: { [name: string]: any }) {
+        const converted = this._fromPanel(values);
+        this.analysis.setOptions(converted);
+
+        // the panel isn't told of its own changes, but it doesn't know of a
+        // level unset along with them (see Options.fromPanel())
+        const unset = Object.keys(converted).filter((name) => ! (name in values));
+        if (unset.length > 0)
+            this.frameComms.send("updateOptions", Object.fromEntries(unset.map((name) => [ name, null ])));
     }
 
     updateData(options: { [name: string]: any }) {

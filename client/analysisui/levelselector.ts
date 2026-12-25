@@ -8,19 +8,36 @@ import type LayoutGrid from './layoutgrid';
 import { VerticalAlignment } from './layoutcell';
 import OptionControl, { GridOptionControlProperties } from './optioncontrol';
 
-export type LevelSelectorProperties = GridOptionControlProperties<string> & {
+export type LevelSelectorProperties = GridOptionControlProperties<string | null> & {
     allowNone: boolean;
     variable: string;
-    defaultLevelIndex: number;
     format: StringFormat;
 }
 
+/** a level, as the variable's column has it (the custom variables' levels
+ * have only a label) */
+type Level = {
+    label: string;
+    filtered?: boolean;
+    treatAsMissing?: boolean;
+}
+
+/**
+ * A box to choose a level of a variable in.
+ *
+ * It shows the level chosen, though it may be gone, or with none chosen, the
+ * default level. It only sets its option when the user picks a level: a
+ * change to the data, or a panel being shown, changes no options.
+ */
 export class LevelSelector extends OptionControl<LevelSelectorProperties> {
 
     label: HTMLElement = null;
     input: HTMLSelectElement;
     dataSupport: RequestDataSupport;
-    levels = [];
+    levels: Level[] = [];
+    // what each item in the box stands for: a level's label, or null for none
+    _items: (string | null)[] = [];
+    _updateCount = 0;
     enabled = true;
     none = '- None -';
 
@@ -36,7 +53,6 @@ export class LevelSelector extends OptionControl<LevelSelectorProperties> {
         super.registerProperties(properties);
 
         this.registerSimpleProperty('format', FormatDef.string);
-        this.registerSimpleProperty('defaultLevelIndex', 0);
         this.registerOptionProperty('variable');
         this.registerOptionProperty('allowNone');
     }
@@ -59,6 +75,13 @@ export class LevelSelector extends OptionControl<LevelSelectorProperties> {
         }
     }
 
+    onDataChanged(data: { dataType: string }) {
+        // the levels the analysis is given depend on the filters and the
+        // missing values too, which dataInfo doesn't tell of
+        if (data.dataType === 'columns')
+            this.update();
+    }
+
     override onRenderToGrid(grid: LayoutGrid, row, column, owner) {
 
         let label = this.getPropertyValue('label');
@@ -77,16 +100,12 @@ export class LevelSelector extends OptionControl<LevelSelectorProperties> {
         }
 
         this.input = h('select', { id: id, class: `silky-option-input silky-option-combo-input jmv-level-selector silky-control-margin-${this.getPropertyValue('margin')}` });
-        if (this.getPropertyValue('allowNone'))
-            this.input.append(h('option', {}, this.none));
 
         this.update();
         this.input.addEventListener('change', (event) => {
-            let value = this.input.value;
-            if (value === this.none && this.getPropertyValue('allowNone'))
-                this.setValue(null);
-            else
-                this.setValue(value);
+            const label = this._items[this.input.selectedIndex];
+            if (label !== undefined)
+                this.setValue(label);
         });
 
         let spans = { rows: 1, columns: 1 };
@@ -104,30 +123,18 @@ export class LevelSelector extends OptionControl<LevelSelectorProperties> {
         return { height: 1, width: columnUsed };
     }
 
+    /** reads the variable's levels again, and shows them */
     update() {
-        let allowNone = this.getPropertyValue('allowNone');
-        if (allowNone === null)
-            allowNone = false;
-        let variable = this.getPropertyValue('variable');
+        this._updateCount += 1;
+        const requestId = this._updateCount;
+        const variable = this.getPropertyValue('variable');
         let promise = this.dataSupport.requestData('column', { columnName: variable, properties: [ 'measureType', 'levels' ] });
         promise.then(rData => {
 
-            if (this.isDisposed)
+            if (this.isDisposed || ! this.input || requestId !== this._updateCount)
                 return;
 
-            if (variable !== this.getPropertyValue('variable'))
-                return;
-
-            if (rData.columnFound === false)
-               this.el.classList.add('unavaliable_variable');
-           else
-               this.el.classList.remove('unavaliable_variable');
-
-            if (this.label !== null)
-                this.label.classList.remove('disabled-text');
-
-            let measureType = rData.measureType;
-            let enabled = this.enabled && measureType !== 'continuous';
+            let enabled = this.enabled && rData.measureType !== 'continuous';
 
             if (this.label !== null) {
                 if (enabled)
@@ -137,62 +144,58 @@ export class LevelSelector extends OptionControl<LevelSelectorProperties> {
             }
             this.input.disabled = enabled === false;
 
-            let options: HTMLOptionElement[] = [];
-            let displayValue = this.getValue();
-            this.levels = rData.levels;
-            let selIndex = -1;
-            if (allowNone)
-                options.push(h('option', {}, this.none));
-            if (this.levels) {
-                for (let i = 0; i < this.levels.length; i++) {
-                    if (this.levels[i].label === displayValue)
-                        selIndex = i;
-
-                    options.push(h('option', {}, this.levels[i].label));
-                }
-            }
-            else
-                this.levels = [];
-
-            selIndex = allowNone ? selIndex + 1 : selIndex;
-            this.input.replaceChildren(...options);
-            this.input.selectedIndex = selIndex;
-            if (selIndex === -1 && this.levels.length > 0) {
-                let defaultIndex = this.getPropertyValue('defaultLevelIndex');
-                if (defaultIndex >= this.levels.length)
-                    defaultIndex = this.levels.length - 1;
-                this.setValue(this.levels[defaultIndex].label);
-            }
+            this.levels = rData.levels ?? [];
+            this._showLevels();
         });
     }
 
     override onOptionValueChanged(key, data) {
         super.onOptionValueChanged(key, data);
         if (this.input)
-            this._updateSelection();
+            this._showLevels();
     }
 
-    _updateSelection() {
-        let select = this.input;
-        let value = this.getSourceValue();
-        let allowNone = this.getPropertyValue('allowNone');
-        if (allowNone === null)
-            allowNone = false;
-        let index = -1;
-        if (value === null && allowNone)
-            index = 0;
-        else {
-            for (let i = 0; i < this.levels.length; i++) {
-                if (this.levels[i].label === value) {
-                    if (allowNone)
-                        index = i + 1;
-                    else
-                        index = i;
-                    break;
-                }
-            }
+    _showLevels() {
+        const allowNone = this.getPropertyValue('allowNone') === true;
+        const chosen = this.getSourceValue() ?? null;
+
+        this._items = this.levels.map((level) => level.label);
+        if (allowNone)
+            this._items.unshift(null);
+        const items = this._items.map((label) => h('option', {}, label ?? this.none));
+
+        const shown = (chosen === null && ! allowNone) ? this._defaultLevel() : chosen;
+        let index = this._items.indexOf(shown);
+
+        // a level that's gone is still the one chosen. it's shown, but can't
+        // be picked again once another is. (with no variable, there's nothing
+        // for it to be missing from)
+        const gone = index === -1 && chosen !== null && this.getPropertyValue('variable') !== null;
+        if (gone) {
+            index = items.length;
+            items.push(h('option', { disabled: '' }, chosen));
         }
-        select.selectedIndex = index;
+
+        this.input.classList.toggle('level-gone', gone);
+        this.input.replaceChildren(...items);
+        this.input.selectedIndex = index;
+    }
+
+    /**
+     * The label of the level that having none chosen means: the one at the
+     * option's defaultLevelIndex among those the analysis is given, or the
+     * last of them, if there are too few. The server works out the same one
+     * for the engine (see Columns.default_level(), in references.py).
+     */
+    _defaultLevel(): string | null {
+        const requiresMissings = this.dataSupport.requiresMissings();
+        const given = this.levels.filter((level) => ! level.filtered && (requiresMissings || ! level.treatAsMissing));
+        if (given.length === 0)
+            return null;
+        // from the .a.yaml, which the server has too, and not from the
+        // control's own definition, which it doesn't
+        const properties: any = this.getOption().getProperties(this.getFullKey(), null);
+        return given[Math.min(properties.defaultLevelIndex ?? 0, given.length - 1)].label;
     }
 }
 

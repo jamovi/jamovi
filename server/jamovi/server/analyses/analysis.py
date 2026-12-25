@@ -13,8 +13,10 @@ from jamovi.core import ColumnType
 from jamovi.core import MeasureType
 from jamovi.server import jamovi_pb2 as jcoms
 from jamovi.server.options import ADDONS_SKIPPED
+from jamovi.server.options import ConvertLevel
 from jamovi.server.references import Columns
 from jamovi.server.references import Reference
+from jamovi.server.references import is_reference
 
 Output = namedtuple('Output', 'name title description measure_type values levels')
 OptionOutputs = namedtuple('OptionOutputs', 'option_name outputs')
@@ -407,26 +409,46 @@ class Analysis:
                     affected.add(name)
         return affected
 
+    def _level_to_engine(self, columns: Columns) -> ConvertLevel:
+        # each Level as the engine is sent it (see Options.convert_levels()).
+        # with none set, it's sent the default level, worked out afresh from
+        # the data each time, and never held: the level at the position the
+        # option declares, or the first. (for one that allows none, that's
+        # its default)
+        def convert(level, variable, defn):
+            if level is not None or defn.get('allowNone'):
+                return level
+            if not is_reference(variable):
+                return None
+            column_id = columns.resolve(variable, bind=self.binds_by_name)
+            if column_id is None:
+                return None
+            index = defn.get('defaultLevelIndex') or 0
+            return columns.default_level(column_id, index, self.options.requires_missings)
+        return convert
+
     def to_engine(self, columns: Columns) -> tuple[jcoms.AnalysisOptions, jcoms.AnalysisOptions]:
         """The analysis' own options as the engine is sent them, with names,
-        and as they're held (see from_engine())"""
+        and the default level where none is set, and as they're held (see
+        from_engine())"""
         held = self.options.own_pb()
         sent = jcoms.AnalysisOptions()
         sent.CopyFrom(held)
+        self.options.convert_levels(self._level_to_engine(columns), sent)
         self.options.convert_pb(columns.name, sent)
         return sent, held
 
     def addon_to_engine(self, addon, columns: Columns) -> jcoms.AnalysisOptions:
-        """An addon's options as the engine is sent them, with names. It's
-        only sent the columns the analysis uses: a reference is pruned unless
-        the analysis holds it, or uses the column it resolves to"""
+        """An addon's options as the engine is sent them (see to_engine()).
+        It's only sent the columns the analysis uses: a reference is pruned
+        unless the analysis holds it, or uses the column it resolves to"""
         references = self.options.get_references(include_addons=False)
         using = self.get_using(include_addons=False, columns=columns)
 
         def allowed(reference):
             return reference in references or columns.resolve(reference) in using
 
-        return self.options.addon_pb(addon.ns, addon.name, allowed, columns.name)
+        return self.options.addon_pb(addon.ns, addon.name, allowed, columns.name, self._level_to_engine(columns))
 
     def changes_to_engine(self, columns: Columns) -> list[str]:
         """The changes (see affected_by()) as the engine is told them, as
@@ -535,10 +557,12 @@ class Analysis:
 
     def results_for_engine(self) -> bytes:
         """The results, as the engine reads them back as its previous
-        results (see omv.read()), with names, as it compares their options
-        with those it's sent"""
+        results (see omv.read()), with names, and default levels, as it
+        compares their options with those it's sent"""
         clone = deepcopy(self.results)
-        self.options.convert_pb(Columns.of(self.dataset).name, clone.options)
+        columns = Columns.of(self.dataset)
+        self.options.convert_levels(self._level_to_engine(columns), clone.options)
+        self.options.convert_pb(columns.name, clone.options)
         return clone.SerializeToString()
 
     def _change_status_to_complete(self, pb, strip_content=False):

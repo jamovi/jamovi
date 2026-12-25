@@ -3,3 +3,13 @@
     min-width: 120px;
     width: 100%;
 }
+
+/* the level chosen isn't one of the variable's any more */
+.jmv-level-selector.level-gone,
+.jmv-level-selector option:disabled {
+    color: #AAAAAA;
+}
+
+.jmv-level-selector.level-gone option:not(:disabled) {
+    color: initial;
+}

@@ -14,6 +14,7 @@ coming in become ids (see reference()).
 
 from typing import Any
 from typing import Iterable
+from typing import NamedTuple
 
 from jamovi.core import ColumnType
 
@@ -26,19 +27,31 @@ def is_reference(value: Any) -> bool:
     return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
 
 
+class Level(NamedTuple):
+    """A level of a column"""
+    label: str
+    value: str  # its import value, which a relabel doesn't change
+    filtered: bool  # it has no rows left, and the column trims its levels
+    missing: bool  # it's treated as missing
+
+
 class Columns:
     """The columns of a data set, as references see them: the live ones (not
     virtual) by id and by name, and the record of retired ones. A snapshot:
-    it doesn't follow changes to the data set."""
+    it doesn't follow changes to the data set. (A column's levels are read
+    when they're first asked for, as most analyses have no use for them.)"""
 
     def __init__(self, columns: Iterable, retired: dict[int, str]):
         self._names: dict[int, str] = { }
         self._ids: dict[str, int] = { }
+        self._columns: dict[int, Any] = { }
+        self._levels: dict[int, list[Level]] = { }
         for column in columns:
             if column.column_type is ColumnType.NONE:
                 continue
             self._names[column.id] = column.name
             self._ids[column.name] = column.id
+            self._columns[column.id] = column
         self._retired = retired
 
     @staticmethod
@@ -88,3 +101,24 @@ class Columns:
         """name, coming in, as a reference: the id of the column with it, or
         the name, if no column has it"""
         return self._ids.get(name, name)
+
+    def levels(self, column_id: int) -> list[Level]:
+        """The levels of the live column with this id, in order. One without
+        levels (a continuous one, say), or that isn't live, has none"""
+        if column_id not in self._levels:
+            column = self._columns.get(column_id)
+            self._levels[column_id] = [ ] if column is None else [
+                Level(label, import_value, filtered, missing)
+                for _, label, import_value, _, filtered, missing in column.levels ]
+        return self._levels[column_id]
+
+    def default_level(self, column_id: int, index: int, requires_missings: bool) -> str | None:
+        """The label of the default level of an option with none set: the
+        one at index, among the levels the analysis is given (see readDF(),
+        in the engine), or the last, if there are too few. None if it's
+        given none. The options panel's LevelSelector shows the same one"""
+        given = [ level for level in self.levels(column_id)
+                  if not level.filtered and (requires_missings or not level.missing) ]
+        if not given:
+            return None
+        return given[min(index, len(given) - 1)].label

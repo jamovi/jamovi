@@ -86,6 +86,7 @@ const uicompile = function(analysisPath, uiPath, jsPath, basename, sTemplPath, o
         throwVError(report, analysis.title, uiPath);
 
     checkControls(uiData.children, uiPath);
+    warnOfDefaultLevels(uiData.children, uiPath, analysisPath);
 
     if (upgradeInfo.upgraded || added.length > 0 || removed.length > 0) {
         fs.writeFileSync(uiPath,  yaml.dump(uiData));
@@ -200,6 +201,21 @@ const checkControl = function(ctrl, uifilename) {
             throwVError(report, ctrl.name === undefined ? ctrl.type : ctrl.name, uifilename);
     }
 };
+
+// the default level belongs to the option, as jamovi's server works it out as
+// well as the control does, and only has the .a.yaml. in a .u.yaml, it does
+// nothing
+const warnOfDefaultLevels = function(ctrls, uiPath, analysisPath) {
+    for (let ctrl of ctrls) {
+        if (ctrl.type === 'LevelSelector' && ctrl.defaultLevelIndex !== undefined) {
+            const name = ctrl.optionName ?? ctrl.name ?? 'a level';
+            console.log(`warning: ${ path.basename(uiPath) } gives ${ name } a defaultLevelIndex, which does nothing there: it goes with the option, in ${ path.basename(analysisPath) }`);
+        }
+        const columns = (ctrl.columns ?? [ ]).map((column) => column.template);
+        const within = [ ctrl.template, ...columns, ...(ctrl.children ?? [ ]) ];
+        warnOfDefaultLevels(within.filter((child) => child), uiPath, analysisPath);
+    }
+}
 
 const checkControls = function(ctrls, uifilename) {
     for (let i = 0; i < ctrls.length; i++) {
