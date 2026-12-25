@@ -20,7 +20,7 @@ import { addonsKey } from '../common/addons';
 import Settings from './settings';
 import Instance, { IFileEntry } from './instance';
 import type { IModuleLibrary } from './modulelibrary';
-import type { GivenNames } from './options';
+import { GivenLevels, GivenNames, giveLevels } from './options';
 
 interface IFrameCommsApi {
     frameDocumentReady: (data: any) => void;
@@ -55,6 +55,8 @@ export class AnalysisResources extends EventEmitter {
     // the names the panel was last given, with the columns they were given
     // for: the panel sees names, and options hold ids (see Options.toPanel())
     given: GivenNames;
+    // and the labels it was last given, with the levels they were given for
+    givenLevels: GivenLevels;
 
     constructor(analysis: Analysis, target: HTMLElement, iframeUrl: string, public instance: Instance, public settings: Settings, public library: IModuleLibrary) {
         super();
@@ -66,6 +68,7 @@ export class AnalysisResources extends EventEmitter {
         this.name = analysis.name;
         this.options = null;
         this.given = new Map();
+        this.givenLevels = new Map();
         this.def = null;
         this.optionsViewReady = false;
 
@@ -178,6 +181,10 @@ export class AnalysisResources extends EventEmitter {
                                 let propertyName = data.requestData.properties[p];
                                 data[propertyName] = columns[i][propertyName];
                             }
+                            if (data.requestData.properties.includes('levels')) {
+                                const { id, levels } = columns![i];
+                                giveLevels(this.givenLevels, id, levels);
+                            }
                             break;
                         }
                     }
@@ -268,16 +275,17 @@ export class AnalysisResources extends EventEmitter {
         });  
     }
 
-    // the options, with names for ids (the panel's module UI scripts read
-    // and write names)
+    // the options, with names for ids, and labels for levels (the panel's
+    // module UI scripts read and write those)
     _toPanel(values: { [name: string]: any }) {
         this.given = new Map();
-        return this.analysis.options.toPanel(values, this.dataSetModel, this.given, this.analysis.bindsByName);
+        this.givenLevels = new Map();
+        return this.analysis.options.toPanel(values, this.dataSetModel, this.given, this.analysis.bindsByName, this.givenLevels);
     }
 
-    // the options the panel changed, with ids for names
+    // the options the panel changed, with ids for names, and levels for labels
     _fromPanel(values: { [name: string]: any }) {
-        return this.analysis.options.fromPanel(values, this.dataSetModel, this.given);
+        return this.analysis.options.fromPanel(values, this.dataSetModel, this.given, this.givenLevels);
     }
 
     // changes the options as the panel did
@@ -287,7 +295,7 @@ export class AnalysisResources extends EventEmitter {
 
         // the panel isn't told of its own changes, but it doesn't know of a
         // level unset along with them (see Options.fromPanel())
-        const unset = Object.keys(converted).filter((name) => ! (name in values));
+        const unset = Object.keys(converted).filter((name) => ! (name in values) && converted[name] === null);
         if (unset.length > 0)
             this.frameComms.send("updateOptions", Object.fromEntries(unset.map((name) => [ name, null ])));
     }

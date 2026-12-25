@@ -315,13 +315,6 @@ export class Analysis {
             this._parent._notifyOptionsChanged(this);
     }
 
-    /** relabels of levels: { column (its id and name), oldLabel, newLabel } */
-    notifyLevelsRenamed(levelRenames) {
-        for (let i = 0; i < levelRenames.length; i++)
-            this.options.renameLevel(levelRenames[i].column, levelRenames[i].oldLabel, levelRenames[i].newLabel);
-        this.revision++;
-    }
-
     /** whether the analysis binds by name the references that don't resolve
      * (see columnreferences.ts). the weights' don't */
     get bindsByName(): boolean {

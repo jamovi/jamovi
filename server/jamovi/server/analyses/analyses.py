@@ -7,6 +7,7 @@ from jamovi.server.options import Options
 from jamovi.server.options import ADDONS_PREFIX
 from jamovi.server.options import addon_prefix
 from jamovi.server.references import Columns
+from jamovi.server.references import LevelReader
 from jamovi.server.utils.event import EventHook
 
 from .analysis import Analysis
@@ -236,12 +237,17 @@ class Analyses:
         analysis.files_available = files
 
         # a file holds names: each becomes the id of the column with it, in
-        # the data set just read, or stays a name if no column has it. an
-        # option without a definition (an addon that isn't installed) stays
+        # the data set just read, or stays a name if no column has it. then
+        # each level's label becomes the level with it, or failing that the
+        # one imported or entered as it: its label, if it had been relabelled
+        # after the option was set (versions before 29 didn't always follow).
+        # an option without a definition (an addon that isn't installed) stays
         # as it was read
         columns = Columns.of(self._project.get_dataset())
         analysis.options.convert_pb(
             lambda reference: columns.reference(reference) if isinstance(reference, str) else reference)
+        levels = LevelReader(columns, by_value=True)
+        analysis.options.convert_levels(lambda level, variable, defn: levels.read(level, variable))
 
         # files is the set of file ids (see OptionFile) that came with the
         # analysis and are now in the session; anything else the options
@@ -354,9 +360,16 @@ class Analyses:
         # the definitions they had, and to ids again by those they have now.
         # an option which has lost its definition (its addon was removed) is
         # left with names, as one read from a file without its addon. a
-        # dangling id stays itself, unless another column has its name
+        # dangling id stays itself, unless another column has its name. levels
+        # go through their labels in the same way
         columns = Columns.of(self._project.get_dataset())
+        levels = LevelReader(columns, by_value=True)
         dangling = { }
+
+        def to_label(level, variable, defn):
+            label = columns.level_label(level)
+            levels.gave(level, variable, label)
+            return label
 
         def to_name(reference):
             name = columns.name(reference)
@@ -371,6 +384,7 @@ class Analyses:
 
         options_pb = jcoms.AnalysisOptions()
         options_pb.CopyFrom(analysis.options.as_pb())
+        analysis.options.convert_levels(to_label, options_pb)
         analysis.options.convert_pb(to_name, options_pb)
 
         remade = self._construct(id, analysis.name, analysis.ns, options_pb)
@@ -378,6 +392,7 @@ class Analyses:
             return analysis
 
         remade.options.convert_pb(to_reference)
+        remade.options.convert_levels(lambda level, variable, defn: levels.read(level, variable))
 
         # an option from a file, with no definition until now, hasn't had the
         # checks made when the file was opened (see create_from_serial())

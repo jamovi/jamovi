@@ -16,6 +16,7 @@ from jamovi.server.options import ADDONS_SKIPPED
 from jamovi.server.options import ConvertLevel
 from jamovi.server.references import Columns
 from jamovi.server.references import Reference
+from jamovi.server.references import is_level
 from jamovi.server.references import is_reference
 
 Output = namedtuple('Output', 'name title description measure_type values levels')
@@ -409,15 +410,18 @@ class Analysis:
                     affected.add(name)
         return affected
 
-    def _level_to_engine(self, columns: Columns) -> ConvertLevel:
-        # each Level as the engine is sent it (see Options.convert_levels()).
-        # with none set, it's sent the default level, worked out afresh from
-        # the data each time, and never held: the level at the position the
-        # option declares, or the first. (for one that allows none, that's
-        # its default)
+    def _level_to_engine(self, columns: Columns, *, as_held: bool = False) -> ConvertLevel:
+        # each Level as the engine is sent it, its label (see
+        # Options.convert_levels()): the current one, or as_held, the one from
+        # when the option was set. with none set, it's sent the default level,
+        # worked out afresh from the data each time, and never held: the level
+        # at the position the option declares, or the first. (for one that
+        # allows none, that's its default)
         def convert(level, variable, defn):
+            if as_held and is_level(level):
+                return level['label']
             if level is not None or defn.get('allowNone'):
-                return level
+                return columns.level_label(level)
             if not is_reference(variable):
                 return None
             column_id = columns.resolve(variable, bind=self.binds_by_name)
@@ -428,9 +432,9 @@ class Analysis:
         return convert
 
     def to_engine(self, columns: Columns) -> tuple[jcoms.AnalysisOptions, jcoms.AnalysisOptions]:
-        """The analysis' own options as the engine is sent them, with names,
-        and the default level where none is set, and as they're held (see
-        from_engine())"""
+        """The analysis' own options as the engine is sent them, with names
+        and labels, and the default level where none is set, and as they're
+        held (see from_engine())"""
         held = self.options.own_pb()
         sent = jcoms.AnalysisOptions()
         sent.CopyFrom(held)
@@ -459,12 +463,9 @@ class Analysis:
 
     def from_engine(self, options, sent, held):
         """Converts options, those the engine gave back, in place, to
-        references. An option given back as it was sent is as it was held
-        then, and in any other (one the analysis set itself) a name is the
-        column with it, if there is one, and otherwise a name (see
-        Options.from_engine())"""
-        columns = Columns.of(self.dataset)
-        self.options.from_engine(options, sent, held, columns.reference)
+        references, and levels. An option given back as it was sent is as it
+        was held then (see Options.from_engine())"""
+        self.options.from_engine(options, sent, held, Columns.of(self.dataset))
 
     def _name_for_file(self, columns: Columns):
         # a reference as a file has it (see serialize())
@@ -547,8 +548,10 @@ class Analysis:
         self.results.options.CopyFrom(self.options.as_pb())
         clone = deepcopy(self.results)
         self.options.keep_file_ids(files, clone.options)
-        # files hold names, so older versions read them
-        self.options.convert_pb(self._name_for_file(Columns.of(self.dataset)), clone.options)
+        # files hold names, and levels' labels, so older versions read them
+        columns = Columns.of(self.dataset)
+        self.options.convert_levels(lambda level, variable, defn: columns.level_label(level), clone.options)
+        self.options.convert_pb(self._name_for_file(columns), clone.options)
         self.options.write_output_vars(
             lambda option_name: [ column.name for column in self._output_columns(option_name) ],
             clone.options)
@@ -556,12 +559,15 @@ class Analysis:
         return clone.SerializeToString()
 
     def results_for_engine(self) -> bytes:
-        """The results, as the engine reads them back as its previous
-        results (see omv.read()), with names, and default levels, as it
-        compares their options with those it's sent"""
+        """The results read from a file, as the engine reads them back as its
+        previous results (see omv.read()): with names, and default levels, as
+        it compares their options with those it's sent. A level has the label
+        it had in the file, which the results were made with. If that's not
+        its label now, the engine sees a change, and makes what depends on it
+        again"""
         clone = deepcopy(self.results)
         columns = Columns.of(self.dataset)
-        self.options.convert_levels(self._level_to_engine(columns), clone.options)
+        self.options.convert_levels(self._level_to_engine(columns, as_held=True), clone.options)
         self.options.convert_pb(columns.name, clone.options)
         return clone.SerializeToString()
 

@@ -17,7 +17,7 @@ has the level's label too, from when the option was set, to go by if the
 level is gone (or its column is). A label that matched no level is a string,
 and None is the option's default level (see Analysis.to_engine()). The
 engine, the options panel and files take labels (see level_label()), and
-labels coming in become levels (see find_level()).
+labels coming in become levels (see LevelReader).
 """
 
 from typing import Any
@@ -150,15 +150,20 @@ class Columns:
             return None
         return given[min(index, len(given) - 1)].label
 
-    def level_label(self, level: LevelReference | str) -> str:
-        """A level's label, for the engine, the options panel or a file: its
-        current one, or if it's gone, the one held. A string is a label"""
-        if isinstance(level, str):
+    def level_label(self, level: LevelReference | str | None) -> str | None:
+        """What's given out for a level, to the engine, the options panel or
+        a file: its current label, or if it's gone, the one held. A label, or
+        None, is given as it is"""
+        if not is_level(level):
             return level
         for found in self.levels(level['column']):
             if found.value == level['value']:
                 return found.label
         return level['label']
+
+    def has_level(self, level: LevelReference) -> bool:
+        """Whether a level is there (and its column is)"""
+        return any(found.value == level['value'] for found in self.levels(level['column']))
 
     def find_level(self, column_id: int, label: str, *, by_value: bool = False) -> LevelReference | None:
         """The level with this label, coming in, of the live column with this
@@ -172,3 +177,48 @@ class Columns:
         if found is None:
             return None
         return LevelReference(column=column_id, value=found.value, label=found.label)
+
+
+class LevelReader:
+    """Reads labels coming in (from a file, or back from the engine) as the
+    levels of their variables' columns. The label is held as it came in. One
+    that matches no level stays a label"""
+
+    def __init__(self, columns: Columns, *, by_value: bool = False):
+        # by_value: see Columns.find_level()
+        self._columns = columns
+        self._by_value = by_value
+        self._given: dict[tuple[int | str | None, str], LevelReference | str | None] = { }
+
+    def _key(self, variable: Reference | None) -> int | str | None:
+        # the column a variable refers to, or its name while it's missing
+        if not is_reference(variable):
+            return None
+        column_id = self._columns.resolve(variable)
+        return self._columns.name(variable) if column_id is None else column_id
+
+    def gave(self, level: LevelReference | str | None, variable: Reference | None, label: str | None):
+        """Notes that label was given out for level, of variable, which it's
+        then read back as: though it's been relabelled since, or is gone, or
+        was None, for which the engine is given the default level's label"""
+        if label is None:
+            return
+        key = (self._key(variable), label)
+        # (where two had the label, a level comes before a label that matched
+        # none, and None last)
+        if key not in self._given or (level is not None and not is_level(self._given[key])):
+            self._given[key] = level
+
+    def read(self, level: Any, variable: Reference | None) -> LevelReference | str | None:
+        """What's held for level, of variable, as it came in"""
+        if not isinstance(level, str):
+            return level
+        column = self._key(variable)
+        given = self._given.get((column, level), level)
+        if given is None or (is_level(given) and self._columns.has_level(given)):
+            return given
+        if isinstance(column, int):
+            found = self._columns.find_level(column, level, by_value=self._by_value)
+            if found is not None:
+                return LevelReference(column=found['column'], value=found['value'], label=level)
+        return given

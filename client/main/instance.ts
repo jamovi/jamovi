@@ -1450,21 +1450,9 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
 
         const columns = this._dataSetModel;
 
-        const levelRenames = [];
-        for (let changes of event.changes) {
-            if ( ! changes.deleted && changes.levelsChanged) {
-                const column = columns.getColumnById(changes.id);
-                for (let i = 0; i < changes.levelNameChanges.length; i++)
-                    levelRenames.push({ column: { id: column.id, name: column.name }, oldLabel: changes.levelNameChanges[i].oldLabel, newLabel: changes.levelNameChanges[i].newLabel });
-            }
-        }
-
         for (let analysis of this._analyses) {
             if (analysis.isReady === false)
                 continue;
-
-            if (levelRenames.length > 0)
-                analysis.notifyLevelsRenamed(levelRenames);
 
             if (affectedBy(analysis, event.changes, columns)) {
                 let selectedAnalysis = this.get('selectedAnalysis');
