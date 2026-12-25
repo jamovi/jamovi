@@ -1,6 +1,6 @@
 'use strict';
 
-import { ColumnReference, ReferencedColumns, nameOf, resolve } from './columnreferences';
+import { ColumnReference, LevelReference, ReferencedColumns, findLevel, isLevel, isLiveLevel, labelOf, nameOf, resolve } from './columnreferences';
 
 /**
  * A reference to a column, in an option's value: its id, or a name that
@@ -13,6 +13,19 @@ export type ConvertReference = (reference: Reference) => Reference | null;
 
 /** The names the options panel was given, with the references they were given for */
 export type GivenNames = Map<string, Reference>;
+
+/** The labels the options panel was given, by column: each with the import
+ * value of the level it was given for */
+export type GivenLevels = Map<number, Map<string, string>>;
+
+/** Notes that the options panel has been given a column's levels */
+export function giveLevels(given: GivenLevels, column: number, levels: { label: string, importValue: string }[] | null | undefined) {
+    if ( ! given.has(column))
+        given.set(column, new Map());
+    // (where two have a label, it's the first's)
+    for (const level of [ ...levels ?? [ ] ].reverse())
+        given.get(column)!.set(level.label, level.importValue);
+}
 
 /** An option's definition: from an analysis' .a.yaml */
 type Template = { [property: string]: any };
@@ -93,6 +106,44 @@ export function convertReferences(template: Template, value: unknown, convert: C
     }
 }
 
+/**
+ * Applied to each Level's value by convertLevels(), whether or not one is
+ * set, with the reference in the Variable it's a level of (null, if that's
+ * not set, or can't be told)
+ */
+export type ConvertLevel = (level: unknown, variable: Reference | null) => unknown;
+
+/**
+ * A new value: value, a value of an option of the given template, with
+ * convert() applied to the value of each Level in it. A Level names its
+ * variable's option, as '(dep)', whose reference is variableOf('(dep)'), or
+ * else its variable is beside, the one in the same Group. value is left as
+ * it is. The server's Option.convert_levels() is the same.
+ */
+export function convertLevels(template: Template, value: unknown, convert: ConvertLevel,
+        variableOf: (binding: string) => Reference | null, beside: Reference | null = null): unknown {
+    switch (template.type) {
+        case 'Level':
+            return convert(value, typeof template.variable === 'string' ? variableOf(template.variable) : beside);
+        case 'Array':
+            return convertItems(value, (item) => convertLevels(template.template, item, convert, variableOf));
+        case 'Group': {
+            if ( ! isValues(value))
+                return value;
+            const variables = template.elements.filter((element: Template) => element.type === 'Variable');
+            const only = variables.length === 1 ? value[variables[0].name] : null;
+            const converted = { ...value };
+            for (const element of template.elements) {
+                if (element.name in value)
+                    converted[element.name] = convertLevels(element, value[element.name], convert, variableOf, isReference(only) ? only : null);
+            }
+            return converted;
+        }
+        default:
+            return value;
+    }
+}
+
 /** The column references in value, a value of an option of the given template */
 export function getReferences(template: Template, value: unknown): Reference[] {
     const references: Reference[] = [ ];
@@ -106,34 +157,17 @@ export function getReferences(template: Template, value: unknown): Reference[] {
 class Option<T=any> {
     _value: T;
     _template: { [property: string]: any};
-    _templateOverride: { [property: string]: any};
     _isLeaf: boolean;
     _initialized: boolean;
     children: Option[];
 
     constructor(template, value: T, isLeaf: boolean) {
         this._template = template;
-        this._templateOverride = { };
         this._isLeaf = isLeaf;
         this._initialized = false;
 
         if (this._isLeaf)
             this.setValue(value);
-    }
-
-    setProperty(property: string, value: any) {
-        if (value === this._template[property])
-            delete this._templateOverride[property];
-        else
-            this._templateOverride[property] = value;
-    }
-
-    getProperty(property: string) {
-        let value = this._templateOverride[property];
-        if (value === undefined)
-            value = this._template[property];
-
-        return value;
     }
 
     getValue(): T {
@@ -226,26 +260,11 @@ class Option<T=any> {
 
     _createChildren?(value:T): void;
     _updateChildren?(value:T): boolean;
-    getChild?(key: number | string): Option;
 
     getAssignedColumns() {
         return [...new Set(getReferences(this._template, this.getValue()))];
     }
-
-    renameLevel(column: LevelColumn, oldLabel: string, newLabel: string, getOption) {
-        if (this._isLeaf)
-            this._onRenameLevel(column, oldLabel, newLabel, getOption);
-        else {
-            for (let i = 0; i < this.children.length; i++)
-                this.children[i].renameLevel(column, oldLabel, newLabel, getOption);
-        }
-    }
-
-    _onRenameLevel(column: LevelColumn, oldLevel, newLevel, getOption) {  };
 }
-
-/** The column whose levels a relabel is of: a Level's column (see Level) */
-export type LevelColumn = { id: number, name: string };
 
 class Integer extends Option<number> {
     constructor(template, value: number) {
@@ -259,24 +278,10 @@ class Number extends Option<number> {
     }
 }
 
-class Level extends Option<string> {
-    constructor(template, value: string) {
+/** a level, a label that matched none, or null for the default level */
+class Level extends Option<LevelReference | string | null> {
+    constructor(template, value: LevelReference | string | null) {
         super(template, value, true);
-    }
-
-    override _onRenameLevel(column: LevelColumn, oldLabel: string, newLabel: string, getOption) {
-        // a Level's column is its variable: a binding to a Variable option,
-        // '(dep)', which holds a reference (an id, or a name), or a name the
-        // options panel set (see refLevels in jmv's linreg)
-        let linkedVariable = this.getProperty('variable');
-        if (linkedVariable) {
-            if (typeof linkedVariable === 'string' && linkedVariable.startsWith('(') && linkedVariable.endsWith(')')) {
-                let binding = linkedVariable.slice(1, -1);
-                linkedVariable = getOption(binding).getValue();
-            }
-            if ((linkedVariable === column.id || linkedVariable === column.name) && this._value === oldLabel)
-                this._value = newLabel;
-        }
     }
 }
 
@@ -379,10 +384,6 @@ class Group extends Option<{ [name:string]: any }> {
         this._indexedChildren = newIndexedChildren;
         return changed;
     }
-
-    override getChild(name: string) {
-        return this._indexedChildren[name];
-    }
 }
 
 class Pair extends Group {
@@ -430,10 +431,6 @@ class ArrayOption extends Option<any[]> {
         }
 
         return changed;
-    }
-
-    override getChild(index: number) {
-        return this.children[index];
     }
 }
 
@@ -514,15 +511,6 @@ export class Options {
         return r;
     }
 
-    /** a relabel of a level of column, rewritten into the Level options (a
-     * Level holds a label) */
-    renameLevel(column: LevelColumn, oldLabel: string, newLabel: string) {
-        for (let name in this._options) {
-            let option = this._options[name];
-            option.renameLevel(column, oldLabel, newLabel, (name: string) => this.getOption(name));
-        }
-    }
-
     getOption(name) {
         return this._options[name];
     }
@@ -532,13 +520,14 @@ export class Options {
     }
 
     /**
-     * values, with each reference as a name, for the options panel, whose
-     * module UI scripts read and write names. Each name given for a live
-     * column is added to given, with its id (see fromPanel()). Without
+     * values, with each reference as a name, and each level as its label, for
+     * the options panel, whose module UI scripts read and write those. Each
+     * name given for a live column is added to given, with its id, and each
+     * label given for a live level to givenLevels (see fromPanel()). Without
      * bindsByName (the weights), a reference that doesn't resolve is no
      * variable.
      */
-    toPanel(values: Values, columns: ReferencedColumns, given: GivenNames, bindsByName = true): Values {
+    toPanel(values: Values, columns: ReferencedColumns, given: GivenNames, bindsByName = true, givenLevels: GivenLevels = new Map()): Values {
         const converted: Values = { };
         for (const name in values) {
             const option = this._options[name];
@@ -546,7 +535,18 @@ export class Options {
                 converted[name] = values[name];
                 continue;
             }
-            converted[name] = convertReferences(option._template, values[name], (reference) => {
+            const labelled = convertLevels(option._template, values[name], (level) => {
+                if ( ! isLevel(level))
+                    return level;
+                const label = labelOf(columns, level);
+                if (isLiveLevel(columns, level)) {
+                    if ( ! givenLevels.has(level.column))
+                        givenLevels.set(level.column, new Map());
+                    givenLevels.get(level.column)!.set(label, level.value);
+                }
+                return label;
+            }, () => null);
+            converted[name] = convertReferences(option._template, labelled, (reference) => {
                 const live = resolve(columns, reference, false);
                 if (live === null && ! bindsByName)
                     return null;
@@ -560,18 +560,25 @@ export class Options {
     }
 
     /**
-     * values from the options panel, with each name as a reference. A name
-     * is matched against the names the panel was given, for ids still live
-     * (so a column renamed since keeps its id), then against the columns
-     * (so a reference bound by name becomes the column's id), then against
-     * the names of the dangling ids in the option's value (so a dangling id
-     * stays itself). A name matching none of these stays a name.
+     * values from the options panel, with each name as a reference, and each
+     * label as a level. A name is matched against the names the panel was
+     * given, for ids still live (so a column renamed since keeps its id), then
+     * against the columns (so a reference bound by name becomes the column's
+     * id), then against the names of the dangling ids in the option's value
+     * (so a dangling id stays itself). A name matching none of these stays a
+     * name.
      *
      * Names given for columns the options no longer refer to are dropped from
      * given first. The panel has taken the column out since, so if it sends
      * the name again, it's for whichever column has it now.
+     *
+     * Labels are matched next, in the same way, among the levels of their
+     * variables' columns (see _readLevel()).
+     *
+     * When the panel changes a Variable to another column, but not the level
+     * that goes with it, the level is changed as well (see _moveLevels()).
      */
-    fromPanel(values: Values, columns: ReferencedColumns, given: GivenNames): Values {
+    fromPanel(values: Values, columns: ReferencedColumns, given: GivenNames, givenLevels: GivenLevels = new Map()): Values {
         const held = new Set(this.getAssignedColumns());
         for (const [ name, id ] of given) {
             if ( ! held.has(id))
@@ -607,24 +614,101 @@ export class Options {
                 return dangling.get(reference) ?? reference;
             });
         }
+
+        for (const name in converted) {
+            const option = this._options[name];
+            if (option === undefined)
+                continue;
+
+            const levels: LevelReference[] = [ ];
+            convertLevels(option._template, option.getValue(), (level) => {
+                if (isLevel(level))
+                    levels.push(level);
+                return level;
+            }, () => null);
+
+            // the variable a level names, as it's being set, or as it is
+            const variableOf = (binding: string) => {
+                const variable = this._variableNamed(binding, name);
+                if (variable === null)
+                    return null;
+                const reference = variable in converted ? converted[variable] : this._options[variable].getValue();
+                return isReference(reference) ? reference : null;
+            };
+            converted[name] = convertLevels(option._template, converted[name],
+                (label, variable) => typeof label === 'string' ? this._readLevel(label, variable, levels, columns, givenLevels) : label,
+                variableOf);
+        }
+
+        this._moveLevels(converted, columns);
         return converted;
     }
 
-    setProperty(name, property, key, value) {
-        let option = this._options[name];
-
-        for (let i = 0; i < key.length; i++) {
-            if ( ! option.getChild)
-                return false;
-
-            option = option.getChild(key[i]);
-            if ( ! option)
-                return false;
+    /**
+     * What's held for a label from the options panel, of the column variable
+     * refers to: the level the panel was given it for, if that's still there
+     * (so one relabelled since is still the same level), or the level with it,
+     * or the one it's the label of in held, the levels in the option's value,
+     * though that's gone. A label matching none of these stays a label.
+     *
+     * A level that's in held already is the one from there, with the label
+     * it's held with, so it doesn't look like a change.
+     */
+    _readLevel(label: string, variable: Reference | null, held: LevelReference[], columns: ReferencedColumns, given: GivenLevels): LevelReference | string {
+        const id = variable === null ? null : resolve(columns, variable);
+        if (id !== null) {
+            const value = given.get(id)?.get(label);
+            let level = value === undefined ? null : { column: id, value, label };
+            if (level === null || ! isLiveLevel(columns, level))
+                level = findLevel(columns, id, label);
+            if (level !== null)
+                return held.find((one) => one.column === level.column && one.value === level.value) ?? { ...level, label: labelOf(columns, level) };
         }
+        const column = id ?? variable;
+        return held.find((one) => (column === null || one.column === column) && labelOf(columns, one) === label) ?? label;
+    }
 
-        option.setProperty(property, value);
+    /**
+     * Adds to values, changes to the options, a change to each Level whose
+     * variable they change to another column: to the level of that one with
+     * the same label, or if it has none, to null, its default level. A Level
+     * that's in values too is left as it is there. So is one whose variable is
+     * unset, as the next one chosen may have the level.
+     */
+    _moveLevels(values: Values, columns: ReferencedColumns) {
+        for (const name in this._options) {
+            const option = this._options[name];
+            if (option._template.type !== 'Level' || name in values)
+                continue;
+            const level = option.getValue();
+            if ( ! isLevel(level) && typeof level !== 'string')
+                continue;
+            const variable = this._variableNamed(option._template.variable, name);
+            if (variable === null)
+                continue;
+            const reference = values[variable];
+            if ( ! isReference(reference))
+                continue;
+            const id = resolve(columns, reference);
+            const held = this._options[variable].getValue();
+            if (reference === held || (id !== null && isReference(held) && id === resolve(columns, held)))
+                continue;
+            // (it was unset, and is now what it was)
+            if (isLevel(level) && level.column === id)
+                continue;
+            values[name] = id === null ? null : findLevel(columns, id, labelOf(columns, level));
+        }
+    }
 
-        return true;
+    /** the name of the Variable option that a Level in the option called name
+     * names as its variable, as '(dep)', or null. An addon's names one of the
+     * addon's */
+    _variableNamed(binding: unknown, name: string): string | null {
+        if (typeof binding !== 'string')
+            return null;
+        const prefix = name.startsWith('addons/') ? name.substring(0, name.lastIndexOf('/') + 1) : '';
+        const variable = prefix + binding.replace(/^[( ]+|[) ]+$/g, '');
+        return this._options[variable]?._template.type === 'Variable' ? variable : null;
     }
 
     getHeading(): string | null {

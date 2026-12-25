@@ -81,6 +81,9 @@ Level:
             pattern: ^\([A-Za-z][A-Za-z0-9_]*\)$
         allowNone:
             type: bool
+        defaultLevelIndex:  # the level it means with none set, counting from 0
+            type: integer
+            minimum: 0
         content:
             type: string
         title:

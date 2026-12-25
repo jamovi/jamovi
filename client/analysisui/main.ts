@@ -276,6 +276,9 @@ class Analysis {
     host?: AddonHost;
     hasControls = false;
     addons: Analysis[] = [];
+    // whether the analysis is given the levels treated as missing, which its
+    // first option says. its addons are given the same data
+    requiresMissings = false;
     // for an addon, what its event handlers (or its rendering) threw first,
     // see handlerFailed()
     failure: unknown = null;
@@ -309,8 +312,11 @@ class Analysis {
 
         this.hasControls = (layoutDef.controls ?? [ ]).length > 0;
 
+        this.requiresMissings = options[0]?.type === 'Data' && options[0].requiresMissings === true;
+
         this.addons = addons;
         for (let addon of addons) {
+            addon.requiresMissings = this.requiresMissings;
             if (addon.hasControls)
                 layoutDef.controls.push(addonBox(addon));
         }
