@@ -1,6 +1,7 @@
 
 'use strict';
 
+import { RichOptions, setRich } from '../common/htmlelementcreator';
 import interactionManager, { type FocusLoop } from '../common/interactionmanager';
 import Analyses from './analyses';
 
@@ -51,6 +52,13 @@ export const R = {
     publisher: '(Version 4.6) [Computer software]. Retrieved from https://cran.r-project.org',
     url: 'https://cran.r-project.org',
     extra: 'R packages retrieved from CRAN snapshot 2026-05-11'
+};
+
+// what there is in the html of a reference
+const MARKUP: RichOptions = {
+    tags: [ 'em', 'a' ],
+    attributes: { a: [ 'href' ] },
+    linkTarget: '_blank',
 };
 
 // an APA style reference, as html (<em> and <a href>)
@@ -417,12 +425,7 @@ export class Reference extends HTMLElement {
 
     setup(number: number, text: string) {
         this._number.textContent = `[${ number }]`;
-        this._text.textContent = text;
-        text = this._text.innerHTML;
-        text = text.replace(/&lt;em&gt;/g, '<em>');
-        text = text.replace(/&lt;\/em&gt;/g, '</em>');
-        text = text.replace(/&lt;a (.*)&gt;(.*)&lt;\/a&gt;/g, '<a $1>$2</a>');
-        this._text.innerHTML = text;
+        setRich(this._text, text, MARKUP);
     }
 
     asHTML() {
