@@ -749,12 +749,19 @@ const NOTICE_STYLES = [ 1, 2, 3, 4 ].map((n) =>
     `<style:paragraph-properties fo:border-left="3pt solid #${ BOX_COLORS[n - 1] }" fo:padding-left="4pt" fo:background-color="#${ BOX_FILLS[n - 1] }"/></style:style>`
 ).join('');
 
+// how far in the items of a level are, with the bullet or number in the margin
+function listLevelXml(margin: number, label: number): string {
+    return '<style:list-level-properties text:list-level-position-and-space-mode="label-alignment">' +
+        `<style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="${ margin }pt" fo:margin-left="${ margin }pt" fo:text-indent="-${ label }pt"/>` +
+        '</style:list-level-properties>';
+}
+
 function bulletListStyleXml(): string {
     const bullets = [ '•', '◦', '▪' ];
     const levels = Array.from({ length: 9 }, (_, i) => {
         const margin = round2((i + 1) * 0.5 * 28.35);  // 0.5cm steps, in pt
         return `<text:list-level-style-bullet text:level="${ i + 1 }" text:bullet-char="${ bullets[i % 3] }">` +
-            `<style:list-level-properties text:min-label-width="10pt" fo:margin-left="${ margin }pt" fo:text-indent="-10pt"/></text:list-level-style-bullet>`;
+            `${ listLevelXml(margin, 10) }</text:list-level-style-bullet>`;
     }).join('');
     return `<text:list-style style:name="ListBullet">${ levels }</text:list-style>`;
 }
@@ -764,7 +771,7 @@ function numberListStyleXml(): string {
     const levels = Array.from({ length: 9 }, (_, i) => {
         const margin = round2((i + 1) * 0.6 * 28.35);  // 0.6cm steps, in pt
         return `<text:list-level-style-number text:level="${ i + 1 }" style:num-format="${ formats[i % 3] }" style:num-suffix=".">` +
-            `<style:list-level-properties text:min-label-width="17pt" fo:margin-left="${ margin }pt" fo:text-indent="-17pt"/></text:list-level-style-number>`;
+            `${ listLevelXml(margin, 17) }</text:list-level-style-number>`;
     }).join('');
     return `<text:list-style style:name="ListNumber">${ levels }</text:list-style>`;
 }
