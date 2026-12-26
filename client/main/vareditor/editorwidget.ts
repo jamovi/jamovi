@@ -95,7 +95,8 @@ class EditorWidget extends HTMLElement {
         });
 
         this.$title.addEventListener('blur', () => {
-            this.model.set('name', this.$title.value);
+            if (this.attached)
+                this.model.set('name', this.$title.value);
         });
 
         this.$description = h('div', { class: 'jmv-variable-editor-widget-description single-variable-support', spellcheck: 'true', placeholder: _('Description'), 'aria-label': _('Variable Description'), contenteditable: 'true', tabindex: '0' });
@@ -111,7 +112,8 @@ class EditorWidget extends HTMLElement {
         });
 
         this.$description.addEventListener('blur', () => {
-            this.model.set('description', this.$description.textContent);
+            if (this.attached)
+                this.model.set('description', this.$description.textContent);
         });
 
         // Multi variable info box
@@ -127,12 +129,7 @@ class EditorWidget extends HTMLElement {
         this.$multiVarList = h('div', { class: 'multi-var-info-list' });
         this.$scrollWrapper.append(this.$multiVarList);
 
-        this.model.on('columnChanging', () => {
-            if (document.activeElement === this.$description && this.$description.textContent !== this.model.attributes.description)
-                this.$description.blur();
-            if (document.activeElement === this.$title && this.$title.value !== this.model.attributes.name)
-                this.$title.blur();
-        });
+        this.model.on('columnChanging', () => this._finishTyping());
 
         // Body and footer
         this.$body = h('div', { class: 'jmv-variable-editor-widget-body' });
@@ -274,7 +271,20 @@ class EditorWidget extends HTMLElement {
         widget.style.display = '';
     }
 
+    /** takes what's been typed so far, while the model's still at the variable
+     * it was typed for */
+    _finishTyping() {
+        if (document.activeElement === this.$description && this.$description.textContent !== this.model.attributes.description)
+            this.$description.blur();
+        if (document.activeElement === this.$title && this.$title.value !== this.model.attributes.name)
+            this.$title.blur();
+    }
+
     detach() {
+        // it can keep the focus until it's out of sight, by when the model's at
+        // another variable
+        if (this.attached)
+            this._finishTyping();
         this.attached = false;
 
         this.dataVarWidget.detach();

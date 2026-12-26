@@ -163,7 +163,7 @@ export class VariableEditor extends HTMLElement {
                         if (newColumn)
                             ids.splice(index, 0, newColumn.id);
                         this.model.set('editingVar', ids);
-                        this._update();
+                        // (the editor for what's edited now is put in shortly)
                     } else if (changes.columnTypeChanged) {
                         this.model.set('editingVar', [-1], { silent: true });
                         this.currentIds = [-1];

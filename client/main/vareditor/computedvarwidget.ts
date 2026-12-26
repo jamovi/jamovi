@@ -56,14 +56,12 @@ class ComputedVarWidget extends HTMLElement{
         this.append($options);
         this._createFormulaBox($options);
 
-        this.model.on('columnChanging', () => {
-            if (document.activeElement === this.$formula && this.model.attributes.formula !== this.$formula.textContent)
-                this.$formula.blur();
-        });
+        this.model.on('columnChanging', () => this._finishTyping());
 
         this.$formula.addEventListener('blur', (event) => {
             if ( ! dropdown.clicked() && ! this._editorClicked) {
-                this.model.set('formula', this.$formula.textContent);
+                if (this.attached)
+                    this.model.set('formula', this.$formula.textContent);
                 window.clearTextSelection();
             }
         });
@@ -164,10 +162,16 @@ class ComputedVarWidget extends HTMLElement{
         this.$formulaMessage.innerText = formulaMessage;
     }
 
+    _finishTyping() {
+        if (document.activeElement === this.$formula && this.model.attributes.formula !== this.$formula.textContent)
+            this.$formula.blur();
+    }
+
     detach() {
         if ( ! this.attached)
             return;
 
+        this._finishTyping();
         this.$formula.setAttribute('contenteditable', 'false');
         this.attached = false;
     }

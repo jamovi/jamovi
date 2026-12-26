@@ -454,8 +454,20 @@ class VariableModel extends EventMap<SelectedVariable> {
             return Promise.resolve();
         }
 
+        // (one may have gone since, its creation undone, say)
+        const columns = this.columns.filter((column) => this.dataset.getColumnById(column.id) !== undefined);
+
+        if (columns.length === 0) {
+            // the server would take even an empty change to be one, and then
+            // there'd be no redoing what was undone
+            this.revert();
+            this._hasChanged = { };
+            this.dataset.set('varEdited', false);
+            return Promise.resolve();
+        }
+
         let pairs = [];
-        for (let column of this.columns) {
+        for (let column of columns) {
             let newValues = this._constructAppyValues(column, values);
             pairs.push({ id: column.id, values: newValues });
         }
