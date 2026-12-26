@@ -337,9 +337,6 @@ class Instance:
     def analyses(self):
         return self._project.analyses
 
-    def get_path_to_resource(self, resourceId):
-        return posixpath.join(self._instance_path, resourceId)
-
     async def on_request(self, request):
 
         self._idle_since = monotonic()

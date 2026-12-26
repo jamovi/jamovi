@@ -65,6 +65,13 @@ def make_single_file_handler(path: str, mime_type: str | None = None,
     return handler
 
 
+def path_within(directory: str, path: str) -> str | None:
+    '''the path of a file in directory, or None if it isn't one'''
+    directory = os.path.realpath(directory)
+    full = os.path.realpath(os.path.join(directory, path))
+    return full if full.startswith(directory + os.sep) else None
+
+
 def make_static_dir_handler(directory: str, extra_headers: dict | None = None,
                             default_filename: str | None = None):
     _real = os.path.realpath(directory)
