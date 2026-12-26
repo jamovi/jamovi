@@ -409,6 +409,14 @@ class Analysis:
         return Analysis._get_resources(self.results.results)
 
     @property
+    def dir_name(self) -> str:
+        """The directory its files are in, in the instance's, as the engine
+        has it"""
+        # (a name can have slashes in it)
+        name = self.name.replace('/', '_').replace('\\', '_')
+        return f'{ self.id:02} { name }'
+
+    @property
     def files(self) -> set[str]:
         # the ids of the files the options refer to (see OptionFile)
         return set(self.options.file_ids())
@@ -426,7 +434,7 @@ class Analysis:
         name = urlsafe_b64encode('/'.join(address).encode('utf-8'))
         name = name.decode('ascii').rstrip('=')
 
-        rel_path = '{:02} {}/resources/{}.svg'.format(self.id, self.name, name)
+        rel_path = f'{ self.dir_name }/resources/{ name }.svg'
         abs_path = os.path.join(self.project.instance_path, rel_path)
 
         os.makedirs(os.path.dirname(abs_path), exist_ok=True)
