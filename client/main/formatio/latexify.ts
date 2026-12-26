@@ -1,5 +1,4 @@
 
-import { hasAttr } from './hydrate';
 import { IElement } from './hydrate';
 import { IImage } from './hydrate';
 import { ITable } from './hydrate';
@@ -151,7 +150,7 @@ function populateElements(item: IElement, level: number, shwSyn: boolean): Array
 
     if (item.type === 'group') {
         if (item.title) {
-            output.push(...generateHeading(item.title, level));
+            output.push(...generateHeading(formatHTML(item.title), level));
         }
         for (let child of item.items) {
             output.push(...populateElements(child, level > -1 ? level + 1 : level, shwSyn));
@@ -205,6 +204,12 @@ function generateHeading(title: string, level: number): Array<string> {
     return output;
 }
 
+// the level of a heading that's shown whether or not those of analyses are. if
+// they aren't, it comes beneath the section that the results are in
+function levelWithin(level: number): number {
+    return level < 0 ? 2 : level;
+}
+
 // generate figures
 function generateFigure(figure: IImage): Array<string> {
     let output = [];
@@ -253,7 +258,7 @@ function generateTable(table: ITable): Array<string> {
             output.push(formatTableRow(row, colLength, colAlign));
         }
         else if (row.type === 'footnote') {
-            notes.push(formatNote(row));
+            notes.push(...formatNote(row));
         }
         else {
             output.push('% == ' + row.type + ' ==');
@@ -280,12 +285,12 @@ function generatePreformatted(preformatted: IPreformatted, level: number, shwSyn
     // if preformatted is either not syntax or syntax is to be shown (shwSyn),
     // add a heading, \begin{verbatim}, the latex array, and \ end{verbatim}
     if (!preformatted.syntax || shwSyn) {
-        output.push(generateHeading(preformatted.title, level + 1));
+        output.push(...generateHeading(formatHTML(preformatted.title ?? ''), levelWithin(level)));
         if (preformatted.refs) {
             output.push('Created using the ' + concatRefs(preformatted.refs));
         }
         output.push('\\begin{verbatim}');
-        output.push(replace4LaTeX(preformatted.content).split('\n'));
+        output.push(...preformatted.content.split('\n'));
         output.push('\\end{verbatim}\n');
     }
 
@@ -337,7 +342,7 @@ function generateText(text: IText, level: number): Array<string> {
         if (attrs.header) {
             closeList();
             closeAlign();
-            output.push(...generateHeading(content, level + attrs.header - 1));
+            output.push(...generateHeading(content, levelWithin(level) + attrs.header - 1));
             continue;
         }
 
@@ -471,16 +476,12 @@ function cleanTable(table: ITable): void {
             if (cell === null) {
                 continue;
             }
-            // a cell covered by the one above it is left blank ([EMPTY] is
-            // replaced by replace4LaTeX)
+            // a cell covered by the one above it is left blank
             if (cell.rowSpan === 0) {
-                cell.content = '[EMPTY]';
+                cell.content = '~';
                 cell.sups = [];
             }
             // format the cell's chunks (which also replaces non-printable characters)
-            if (cell.rowSpan === 0) {
-                cell.content = replace4LaTeX(cell.content);
-            }
             else {
                 cell.content = cell.chunks.map(formatAttr).join('');
             }
@@ -491,42 +492,41 @@ function cleanTable(table: ITable): void {
             // formatHTML() renders each correctly on its own, with nothing
             // forced (cf. htmlify.ts's cellNodes(), resultsview/table.ts)
             if (row.type != 'footnote' && cell.sups && cell.sups.length > 0) {
-                cell.content = rmDblDollar(cell.content + formatHTML(cell.sups.join('')));
+                cell.content += formatHTML(cell.sups.join(''));
             }
         }
     }
 }
 
-// replace LaTeX special characters, non-printable characters, and HTML attributes in strings
-function replace4LaTeX(content: string): string {
-    const stringRepl = {
-                        // LaTeX special characters
-                        '$' : '\\$', '%' : '\\%', '&' : '\\&', '#' : '\\#',
-                        '{' : '\\{', '}' : '\\}', '_' : '\\_',
-                        '^' : '\\textasciicircum', '~': '\\textasciitilde',
-                        // jamovi output that with non-printable characters that need conversion
-                        'η²': '$\\eta^{2}$', 'η²p': '$\\eta^{2}_{p}$',    // effect sizes
-                        'ω²': '$\\omega^{2}$', 'χ²': '$\\chi^{2}$',       // effect size and statistic
-                        '₁₀': '$_{10}$', '₀₁': '$_{01}$', 'ₐ': '$_{a}$',  // subscripts (hypotheses, etc.)
-                        '<sup>μ</sup>': '$\\mu$', 'μ': '$\\mu$',          // superscripts (footnotes, etc.)
-                        '⁻': '-', '⁺': '+', '€': '\\texteuro',            // superscripts (cont.), EUR-symbol
-                        '≠': '$\\neq$', '✻': '$\\times$', ' ': '~',       // comparison, times (in effects)
-                        // HTML attributes
-                        '<sup>':    '$^{',          '</sup>':    '}$',    // superscript
-                        '<sub>':    '$_{',          '</sub>':    '}$',    // subscript
-                        '<strong>': '\\textbf{',    '</strong>': '}',     // bold
-                        '<em>':     '\\textit{',    '</em>':     '}',     // italic
-                        '<u>':      '\\underline{', '</u>':      '}',     // underline
-                        '<s>':      '\\st{',        '</s>':      '}',     // strike-through
-                        // empty cells ([EMPTY] as placeholder to prevent replacing ~ as special char.)
-                        '[EMPTY]': '~',
-                       };
+// what has to be written otherwise in LaTeX. those between dollar signs are maths
+const REPLACEMENTS: { [ text: string ]: string } = {
+    // LaTeX special characters
+    '\\': '\\textbackslash{}',
+    '$' : '\\$', '%' : '\\%', '&' : '\\&', '#' : '\\#',
+    '{' : '\\{', '}' : '\\}', '_' : '\\_',
+    '^' : '\\textasciicircum{}', '~': '\\textasciitilde{}',
+    // jamovi output that with non-printable characters that need conversion
+    'η²': '$\\eta^{2}$', 'η²p': '$\\eta^{2}_{p}$',    // effect sizes
+    'ω²': '$\\omega^{2}$', 'χ²': '$\\chi^{2}$',       // effect size and statistic
+    '₁₀': '$_{10}$', '₀₁': '$_{01}$', 'ₐ': '$_{a}$',  // subscripts (hypotheses, etc.)
+    'μ': '$\\mu$',                                    // superscripts (footnotes, etc.)
+    '⁻': '-', '⁺': '+', '€': '\\texteuro{}',          // superscripts (cont.), EUR-symbol
+    '≠': '$\\neq$', '✻': '$\\times$', '\u2009': '~',  // comparison, times (in effects)
+};
 
-    for (const [target, replace] of Object.entries(stringRepl)) {
-        content = content.replaceAll(target, replace);
-    }
+// (the longest first, as one can begin with another)
+const REPLACED = new RegExp(Object.keys(REPLACEMENTS)
+    .sort((a, b) => b.length - a.length)
+    .map((text) => text.replace(/[\\^${}]/g, '\\$&'))
+    .join('|'), 'g');
 
-    return rmDblDollar(content);
+// replace LaTeX special characters, and non-printable characters. when it's
+// for the inside of maths, what is maths itself goes in without its dollar signs
+function replace4LaTeX(content: string, inMaths: boolean = false): string {
+    return content.replace(REPLACED, (text) => {
+        const replacement = REPLACEMENTS[text];
+        return inMaths ? replacement.replace(/^\$(.*)\$$/, '$1') : replacement;
+    });
 }
 
 // format color hex codes to be compatible with LaTeX, or undefined if the
@@ -619,7 +619,7 @@ function formatNote(row: IRow): Array<string> {
         }
         else {
             // Specific notes
-            output.push(rmDblDollar(formatHTML(cell.sups.join('')) + '~' + cell.content.trim() + ' \\\\'));
+            output.push(formatHTML(cell.sups.join('')) + '~' + cell.content.trim() + ' \\\\');
         }
     }
 
@@ -632,52 +632,46 @@ function formatHTML(html: string): string {
 }
 
 function formatAttr(chunk: ITextChunk): string {
-    let output = chunk.content;
-    if (!hasAttr(chunk, 'formula')) {
-      output = replace4LaTeX(output);
-    }
+    const attrs = chunk.attributes ?? {};
+    // a superscript or subscript by itself is maths, but the commands for
+    // anything else are for text
+    const { script, color, background, ...others } = attrs;
+    const inMaths = script !== undefined && Object.keys(others).length === 0;
 
-    if (hasAttr(chunk, 'bold')) {
+    let output = attrs.formula ? '$' + chunk.content + '$' : replace4LaTeX(chunk.content, inMaths);
+
+    if (attrs.bold) {
         output = '\\textbf{' + output + '}';
     }
-    if (hasAttr(chunk, 'italic')) {
+    if (attrs.italic) {
         output = '\\textit{' + output + '}';
     }
-    if (hasAttr(chunk, 'underline')) {
+    if (attrs.underline) {
         output = '\\underline{' + output + '}';
     }
-    if (hasAttr(chunk, 'strike')) {
+    if (attrs.strike) {
         output = '\\st{' + output + '}';
     }
-    if (hasAttr(chunk, 'code')) {
+    if (attrs.code) {
         output = '\\texttt{' + output + '}';
     }
-    if (hasAttr(chunk, 'link')) {
-        output = '\\href{' + chunk.attributes.link + '}{' + output + '}';
+    if (attrs.link) {
+        output = '\\href{' + attrs.link.replace(/[%#&\\{}]/g, '\\$&') + '}{' + output + '}';
     }
-    if (hasAttr(chunk, 'formula')) {
-        output = '${' + formatFrml(output) + '}$';
+    if (script === 'super') {
+        output = inMaths ? '$^{' + output + '}$' : '\\textsuperscript{' + output + '}';
     }
-    if (hasAttr(chunk, 'script') && chunk.attributes.script === 'super') {
-        output = '$^{' + output + '}$';
+    if (script === 'sub') {
+        output = inMaths ? '$_{' + output + '}$' : '\\textsubscript{' + output + '}';
     }
-    if (hasAttr(chunk, 'script') && chunk.attributes.script === 'sub') {
-        output = '$_{' + output + '}$';
+    const rgb = color ? formatRGB(color) : undefined;
+    if (rgb) {
+        output = '\\textcolor[rgb]{' + rgb + '}{' + output + '}';
     }
-    const color = hasAttr(chunk, 'color') ? formatRGB(chunk.attributes.color) : undefined;
-    if (color) {
-        output = '\\textcolor[rgb]{' + color + '}{' + output + '}';
+    const backgroundRGB = background ? formatRGB(background) : undefined;
+    if (backgroundRGB) {
+        output = '\\colorbox[rgb]{' + backgroundRGB + '}{' + output + '}';
     }
-    const background = hasAttr(chunk, 'background') ? formatRGB(chunk.attributes.background) : undefined;
-    if (background) {
-        output = '\\colorbox[rgb]{' + background + '}{' + output + '}';
-    }
-
-    return rmDblDollar(output);
-}
-
-function formatFrml(katex: string): string {
-    let output = katex;
 
     return output;
 }
@@ -709,8 +703,4 @@ function describeRefs(refNames: Array<string>): string {
     }
 
     return refText;
-}
-
-function rmDblDollar(content: string): string {
-    return content.replace(/(?<=\$)(.*?)\$(?=(.*?)\$)/g, '$1');
 }
