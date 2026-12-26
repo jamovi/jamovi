@@ -64,6 +64,22 @@ export function contextMenuListener(element, callback) {
             }
         };
 
+        // letting go would be a click, and on the menu where that's come up under
+        // the finger
+        const skipClick = () => {
+            const types = [ 'mousedown', 'mouseup', 'click' ];
+            const skip = (event: Event) => {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            };
+            const stop = () => types.forEach((type) => window.removeEventListener(type, skip, { capture: true }));
+            for (const type of types)
+                window.addEventListener(type, skip, { capture: true });
+            // (it comes a moment after, if it does)
+            window.addEventListener('pointerup', () => setTimeout(stop, 100), { capture: true, once: true });
+            window.addEventListener('pointerdown', stop, { capture: true, once: true });
+        };
+
         element.addEventListener('pointerdown', event => {
             if (event.pointerType === 'mouse')
                 return;
@@ -76,6 +92,7 @@ export function contextMenuListener(element, callback) {
             rightClickTimeout = setTimeout(() => {
                 rightClickTimeout = null;
                 cancelRightClick(event);
+                skipClick();
                 callback.call(this, event);
             }, 500);
         });
