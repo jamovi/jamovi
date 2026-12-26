@@ -125,6 +125,8 @@ export class SplitPanel extends EventDistributor {
                     this.optionsChanging = null;
                     if (this.resetState())
                        this.normalise(true);
+                    // (what follows the slide can have stopped before the end of it)
+                    this.onTransitioning();
 
                     if (value === false)
                         this._saveWidths();
