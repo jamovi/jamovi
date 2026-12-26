@@ -114,6 +114,8 @@ def make_host_dispatch_middleware(apps_by_host: dict):
         if target is not None:
             match_info = await target.router.resolve(request)
             request._match_info = match_info
+            # (it remembers the one it had, if it's been asked for it)
+            request._cache.pop('match_info', None)
             return await match_info.handler(request)
         return await handler(request)
     return dispatch
