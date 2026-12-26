@@ -16,6 +16,7 @@ from .exceptions import FileFormatNotSupportedError
 from ..sessionfiles import SessionFiles
 from ..sessionfiles import STORED_EXTS
 from ..sessionfiles import is_file_id
+from ..webhandlers import path_within
 
 from jamovi.core import ColumnType
 from jamovi.core import DataType
@@ -251,10 +252,10 @@ def write(project, path, prog_cb, html=None, is_template=False):
             resources += analysis.resources
 
         for rel_path in resources:
-            try:
-                abs_path = os.path.join(project.instance_path, rel_path)
+            abs_path = path_within(project.instance_path, rel_path)
+            if abs_path is not None and os.path.isfile(abs_path):
                 zip.write(abs_path, rel_path)
-            except FileNotFoundError:
+            else:
                 log.error(f"Unable to include resource '{ rel_path }'")
 
         # if data.embedded_path is not '':
