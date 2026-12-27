@@ -301,6 +301,8 @@ class Instance:
 
     def close(self):
         self._session.modules.remove_listener(self._module_event)
+        # (or those still open wouldn't be told, once this one had failed)
+        self._settings.group('main').changed -= self._main_settings_changed
         for task in list(self._module_tasks):
             task.cancel()
         self._controllers = { }
