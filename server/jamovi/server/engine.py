@@ -300,13 +300,22 @@ class Engine:
 
         request.restartEngines = False  # unset in case of malicious actor
 
+        # the engine gives each reply the revision of its request, but when the
+        # data changes, an analysis is run again at the same revision. so it's
+        # sent a number of its own for one, or a late reply to an earlier
+        # request would be taken for the reply to this one
+        self._message_id += 1
+        run_id = self._message_id
+        numbered = AnalysisRequest()
+        numbered.CopyFrom(request)
+        numbered.revision = run_id
+
         message = ComsMessage()
-        message.id = self._message_id
-        message.payload = request.SerializeToString()
+        message.id = run_id
+        message.payload = numbered.SerializeToString()
         message.payloadType = 'AnalysisRequest'
 
         self._socket.send(message.SerializeToString())
-        self._message_id += 1
 
         # now we've sent a request, if the engine crashes, we'll
         # attribute it to the analysis
@@ -334,7 +343,9 @@ class Engine:
 
                     if (request.instanceId == results.instanceId
                             and request.analysisId == results.analysisId
-                            and request.revision == results.revision):
+                            and run_id == results.revision):
+
+                        results.revision = request.revision
 
                         if complete:
                             results_stream.set_result(results)
