@@ -11,18 +11,35 @@
  * analysis' reference is the one that doesn't.
  *
  * Compare references strictly: a column named '1' is '1', and id 1 is 1.
+ *
+ * A Level option refers to a level by its column's id and its import value,
+ * with its label from when the option was set, to go by if it's gone. It's a
+ * string if its label matched no level, or null for the default level.
  */
 
 import type { ColumnType } from './dataset';
 
 export type ColumnReference = number | string;
 
+/**
+ * A level, as options hold it. The server compares options as they're
+ * written, so its names always go in this order
+ */
+export type LevelReference = {
+    /** the id of the column it's a level of */
+    column: number,
+    /** its import value, which neither a relabel nor a reorder changes */
+    value: string,
+    /** its label, when the option was set */
+    label: string,
+};
+
 export interface ReferencedColumn {
     id: number;
     name: string;
     columnType: ColumnType;
     /** none, if it's continuous, say */
-    levels?: { label: string }[] | null;
+    levels?: { label: string, importValue: string }[] | null;
 }
 
 /** The data set, as references see it (DataSetViewModel) */
@@ -85,6 +102,43 @@ export function nameOf(columns: ReferencedColumns, reference: ColumnReference): 
         return columns.getRetiredColumnName(reference) ?? null;
     }
     return reference;
+}
+
+/** whether value, where a level goes, refers to one (and isn't a label that
+ * matched none, or null) */
+export function isLevel(value: unknown): value is LevelReference {
+    if (value === null || typeof value !== 'object')
+        return false;
+    const { column, value: importValue, label } = value as Partial<LevelReference>;
+    return Number.isInteger(column) && typeof importValue === 'string' && typeof label === 'string';
+}
+
+/** the levels of the column with this id, if it's live */
+function levelsOf(columns: ReferencedColumns, id: number) {
+    return (isLive(columns, id) && columns.getColumnById(id)?.levels) || [ ];
+}
+
+/** whether a level is there (and its column is) */
+export function isLiveLevel(columns: ReferencedColumns, level: LevelReference): boolean {
+    return levelsOf(columns, level.column).some((live) => live.importValue === level.value);
+}
+
+/**
+ * A level's label, for the options panel: its current one, or if it's gone,
+ * the one held. A string is a label.
+ */
+export function labelOf(columns: ReferencedColumns, level: LevelReference | string): string {
+    if (typeof level === 'string')
+        return level;
+    const live = levelsOf(columns, level.column).find((live) => live.importValue === level.value);
+    return live?.label ?? level.label;
+}
+
+/** The level with this label, of the column with this id, or null: the
+ * first, if there are two */
+export function findLevel(columns: ReferencedColumns, id: number, label: string): LevelReference | null {
+    const live = levelsOf(columns, id).find((live) => live.label === label);
+    return live ? { column: id, value: live.importValue, label: live.label } : null;
 }
 
 /** a change to one of these makes a difference to the analyses using the column */
