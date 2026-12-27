@@ -570,6 +570,9 @@ export class Options {
      * Names given for columns the options no longer refer to are dropped from
      * given first. The panel has taken the column out since, so if it sends
      * the name again, it's for whichever column has it now.
+     *
+     * When the panel changes a Variable to another column, but not the level
+     * that goes with it, the level may be unset as well (see _unsetLevels()).
      */
     fromPanel(values: Values, columns: ReferencedColumns, given: GivenNames): Values {
         const held = new Set(this.getAssignedColumns());
@@ -607,7 +610,48 @@ export class Options {
                 return dangling.get(reference) ?? reference;
             });
         }
+        this._unsetLevels(converted, columns);
         return converted;
+    }
+
+    /**
+     * Adds to values, changes to the options, a null for each Level whose
+     * variable they change to a column without the level: it's then the
+     * default level of that one. A Level that's in values too is left as it
+     * is there. So is one whose variable is unset, as the next one chosen may
+     * have the level.
+     */
+    _unsetLevels(values: Values, columns: ReferencedColumns) {
+        for (const name in this._options) {
+            const option = this._options[name];
+            const label = option.getValue();
+            if (option._template.type !== 'Level' || label === null || name in values)
+                continue;
+            const variable = this._levelVariable(name);
+            if (variable === null)
+                continue;
+            const reference = values[variable];
+            if ( ! isReference(reference))
+                continue;
+            const id = resolve(columns, reference);
+            const held = this._options[variable].getValue();
+            if (reference === held || (id !== null && isReference(held) && id === resolve(columns, held)))
+                continue;
+            const levels = id === null ? null : columns.getColumnById(id)?.levels;
+            if ( ! levels?.some((level) => level.label === label))
+                values[name] = null;
+        }
+    }
+
+    /** the name of the Variable option that an option, a Level, names as its
+     * own, as '(dep)', or null. An addon's names one of the addon's */
+    _levelVariable(name: string): string | null {
+        const binding = this._options[name]._template.variable;
+        if (typeof binding !== 'string')
+            return null;
+        const prefix = name.startsWith('addons/') ? name.substring(0, name.lastIndexOf('/') + 1) : '';
+        const variable = prefix + binding.replace(/^[( ]+|[) ]+$/g, '');
+        return this._options[variable]?._template.type === 'Variable' ? variable : null;
     }
 
     setProperty(name, property, key, value) {

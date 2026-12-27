@@ -5,6 +5,7 @@ export type RequestDataSupport = {
     requestData: (requestId, requestData) => any;
     requestAction: (requestId, requestData) => any;
     dataSourceId: () => any;
+    requiresMissings: () => boolean;
 };
 
 export const GetRequestDataSupport = function<T>(obj: T) : T & RequestDataSupport {
@@ -26,6 +27,11 @@ export const GetRequestDataSupport = function<T>(obj: T) : T & RequestDataSuppor
 
         dataSourceId: function() {
             return this._requestedDataSource.id;
+        },
+
+        // whether the analysis is given the levels treated as missing
+        requiresMissings: function() {
+            return this._requestedDataSource.requiresMissings === true;
         }
     };
 
