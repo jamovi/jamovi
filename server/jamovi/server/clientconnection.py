@@ -61,7 +61,7 @@ class ClientConnection:
 
             if isinstance(request, InstanceRequest):
                 if message.instanceId == '':
-                    instance = self._session.create()
+                    instance = await self._session.create()
                 elif message.instanceId not in self._session:
                     raise NoSuchInstanceException()
                 else:
