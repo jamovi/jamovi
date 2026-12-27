@@ -1616,7 +1616,7 @@ export class BackstageChoices extends EventDistributor {
             if (this.current.preferredWidth)
                 this.parent.style.width = this.current.preferredWidth();
             else
-                this.parent.style.width = '';
+                this.parent.style.width = '1350px';
 
             if (this.current.setKeyTipPath) {
                 let op = this.model.getCurrentOp();
