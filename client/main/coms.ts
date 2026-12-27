@@ -16,6 +16,9 @@ interface ComsTransaction {
     requestTime : Date
 }
 
+const RETRY_INTERVALS = [0, 200, 400, 600, 800];
+const CONNECT_TIMEOUT = 5000;
+
 class Coms {
 
     _transId: number = 0;
@@ -26,7 +29,8 @@ class Coms {
     _listeners: { eventName:string, callback: (...args: any[]) => void }[] = [];
     _transactions: ComsTransaction[] = [];
     _lastReceived: number = 0;
-    _verifying: boolean = false;
+    _verifying: WebSocket | null = null;  // the socket being verified
+    _createCheck: (() => any) | null = null;
 
     constructor() {
 
@@ -36,7 +40,15 @@ class Coms {
         this.ready = Promise.resolve();
     }
 
-    connect(): Promise<void> {
+    // provides the request used to check that what we were connected to is
+    // still there. an error in response means that it isn't. the function can
+    // return null if there's nothing to check
+    setCheck(createCheck: () => any) {
+        this._createCheck = createCheck;
+    }
+
+    // a timeout of zero leaves it to the browser to give up
+    connect(timeout: number = 0): Promise<void> {
 
         let url = `${ window.location.origin }${ window.location.pathname }coms`;
         url = url.replace('http', 'ws'); // http -> ws, https -> wss
@@ -47,7 +59,16 @@ class Coms {
             this._ws.binaryType = 'arraybuffer';
             this._opened = false;
 
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            if (timeout > 0) {
+                timer = setTimeout(() => {
+                    this._discard();
+                    reject('WebSocket timed out connecting');
+                }, timeout);
+            }
+
             this._ws.onopen = () => {
+                clearTimeout(timer);
                 this._opened = true;
                 resolve();
             };
@@ -57,6 +78,7 @@ class Coms {
             };
 
             this._ws.onerror = (err) => {
+                clearTimeout(timer);
                 if ( ! this._opened)
                     reject('WebSocket failed to connect');
             };
@@ -73,7 +95,7 @@ class Coms {
                     // but just in case they aren't
                     this.reconnect([2000])
                 else
-                    this.reconnect([0, 200, 400, 600, 800])
+                    this.reconnect([...RETRY_INTERVALS])
             };
         });
     }
@@ -84,48 +106,69 @@ class Coms {
         return this._opened === true;
     }
 
-    // checks the connection is still alive. a socket can look open long after
-    // the connection has gone: an iPad suspends a page in the background, and
-    // on resuming, the socket may never report its close. if nothing at all
-    // arrives in response (any message counts, as the reply can be queued
-    // behind a long request, an open, say) the socket is given up on, and
-    // reconnected as for a dropped connection
-    verify(request, timeout: number = 5000) {
-
-        if ( ! this._opened || this._verifying)
-            return;
+    // checks the connection is still alive, and that what we were connected to
+    // is still there. a socket can look open long after the connection has
+    // gone: an iPad suspends a page in the background, and on resuming, the
+    // socket may never report its close. if nothing at all arrives in response
+    // (any message counts, as the reply can be queued behind a long request,
+    // an open, say) the socket is given up on, and reconnected as for a
+    // dropped connection
+    verify(retries: number[] = [...RETRY_INTERVALS], timeout: number = 5000) {
 
         const ws = this._ws;
 
+        if ( ! this._opened || this._verifying === ws)
+            return;
+
         // already closed, but not yet reported; no need to wait
         if (ws.readyState !== WebSocket.OPEN) {
-            this._abandon();
+            this._abandon(retries);
             return;
         }
 
-        this._verifying = true;
+        const request = this._createCheck?.();
+        if ( ! request)
+            return;
+
+        this._verifying = ws;
         const sentAt = Date.now();
 
-        this.send(request).catch(() => { });  // an error is still an answer
+        this.send(request).catch(() => {
+            // the server is there, but it's not the one we were connected to
+            // (it's been restarted), or it's since ended our instance
+            if (this._ws === ws && this._opened)
+                this._fail();
+        });
 
         setTimeout(() => {
-            this._verifying = false;
+            if (this._verifying === ws)
+                this._verifying = null;
             if (this._ws !== ws || ! this._opened)
                 return;
             if (this._lastReceived >= sentAt)
                 return;
-            this._abandon();
+            this._abandon(retries);
         }, timeout);
     }
 
-    // gives up on the current socket (without waiting for it to report its
-    // close) and reconnects as for a dropped connection
-    _abandon() {
+    // closes the current socket, without waiting for it to report its close
+    _discard() {
         const ws = this._ws;
         ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
         ws.close();
         this._opened = false;
-        this.reconnect([0, 200, 400, 600, 800]);
+    }
+
+    // gives up on the current socket and reconnects
+    _abandon(retries: number[]) {
+        this._discard();
+        this.reconnect(retries);
+    }
+
+    // gives up on the current socket for good
+    _fail() {
+        this._discard();
+        this._notifyEvent('failure');
     }
 
     reconnect(retries: number[]) {
@@ -136,8 +179,13 @@ class Coms {
 
         const retryIn = retries.shift();
         setTimeout(() => {
-            this.connect().catch((err) => {
-              this.reconnect(retries);
+            this.connect(CONNECT_TIMEOUT).then(() => {
+                // connecting isn't enough, a server which has been restarted
+                // accepts connections for instances it doesn't have. a server
+                // which doesn't answer uses up a retry
+                this.verify(retries);
+            }, () => {
+                this.reconnect(retries);
             });
         }, retryIn);
     }

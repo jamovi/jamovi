@@ -222,6 +222,7 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
 
         this._onBC = (bc => this._onReceive(bc));
         this.attributes.coms.on('broadcast', this._onBC);
+        this.attributes.coms.setCheck(() => this._createInstanceCheck());
 
         // a page coming back from the background may have a dead connection
         // that hasn't noticed (an iPad, in particular)
@@ -1063,6 +1064,16 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
         if (host.isElectron || ! this._instanceId)
             return;
 
+        this.attributes.coms.verify();
+    }
+
+    // the server answers with an error if it doesn't have the instance. if it
+    // does, this also attaches the instance to the current connection
+    _createInstanceCheck() {
+
+        if ( ! this._instanceId)
+            return null;
+
         let coms = this.attributes.coms;
 
         let instanceRequest = new coms.Messages.InstanceRequest();
@@ -1070,8 +1081,7 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
         request.payload = instanceRequest.toArrayBuffer();
         request.payloadType = 'InstanceRequest';
         request.instanceId = this._instanceId;
-
-        coms.verify(request);
+        return request;
     }
 
     _beginInstance(instanceId: string) {
