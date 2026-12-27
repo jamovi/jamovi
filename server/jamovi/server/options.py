@@ -5,6 +5,8 @@ from typing import Container
 
 from .jamovi_pb2 import AnalysisOption
 from .jamovi_pb2 import AnalysisOptions
+from .references import Columns
+from .references import LevelReader
 from .references import Reference
 from .references import is_reference
 from .sessionfiles import is_file_id
@@ -297,9 +299,9 @@ class OptionPairs(Option):
 
 
 class OptionLevel(Option):
-    # a level of a variable, by its label, or None for the default level (see
-    # Analysis.to_engine()). it isn't a reference to the variable's column:
-    # its Variable is
+    # a level of a variable (see LevelReference), or a label that matched none,
+    # or None for the default level (see Analysis.to_engine()). it has the id
+    # of its column, but doesn't count as a reference to it: its Variable does
     def convert_levels(self, value, convert, variable_of, beside=None):
         binding = self.defn.get('variable')
         variable = beside if binding is None else variable_of(binding)
@@ -434,6 +436,12 @@ def _has_levels(defn) -> bool:
     if defn['type'] == 'Group':
         return any(map(_has_levels, defn['elements']))
     return defn['type'] == 'Level'
+
+
+def _copy(pb: AnalysisOptions) -> AnalysisOptions:
+    copy = AnalysisOptions()
+    copy.CopyFrom(pb)
+    return copy
 
 
 class Options:
@@ -602,17 +610,18 @@ class Options:
             option.attach(pb.options[i])
             option.convert_value(convert)
 
-    def convert_levels(self, convert: ConvertLevel, pb: AnalysisOptions | None = None, prefix: str = ''):
+    def convert_levels(self, convert: ConvertLevel, pb: AnalysisOptions | None = None, prefix: str = '',
+                       only: Container[str] | None = None):
         """Converts the value of each Level in pb, in place: these options,
         or a copy of them, with the references as they're held. prefix is
         for a copy of an addon's, named as the addon knows them (see
-        addon_pb())"""
+        addon_pb()), and only for some of the options, by name"""
         if pb is None:
             pb = self._pb
         pbs = dict(zip(pb.names, pb.options))
         for name, option_pb in pbs.items():
             option = self._options.get(prefix + name)
-            if option is None or not _has_levels(option.defn):
+            if option is None or not _has_levels(option.defn) or (only is not None and name not in only):
                 continue
 
             # an addon's Level names one of the addon's own options
@@ -630,16 +639,17 @@ class Options:
             if converted != value:
                 write_value_to_pb(converted, option_pb)
 
-    def from_engine(self, echo: AnalysisOptions, sent: AnalysisOptions, held: AnalysisOptions,
-                    reference: Callable[[str], Reference]):
+    def from_engine(self, echo: AnalysisOptions, sent: AnalysisOptions, held: AnalysisOptions, columns: Columns):
         """Converts echo, the options the engine gave back, in place, from
-        names to references. sent is the options as the engine was sent them,
-        and held as they were held then. An option given back as it was sent
-        is as it was held, so a column renamed since is still the same
-        column. In any other (set by the analysis itself), each name becomes
-        reference(name)"""
+        names to references, and labels to levels. sent is the options as the
+        engine was sent them, and held as they were held then. An option given
+        back as it was sent is as it was held, so a column or a level renamed
+        since is still the same one. In any other (set by the analysis
+        itself), each name is the column with it, if there is one, and each
+        label is the level it was sent for, or the one with it"""
         sent_pbs = dict(zip(sent.names, sent.options))
         held_pbs = dict(zip(held.names, held.options))
+        changed = set()
         for i, name in enumerate(echo.names):
             option = self._options.get(name)
             if option is None:
@@ -648,9 +658,23 @@ class Options:
             if name in held_pbs and sent_pbs.get(name) == pb:
                 pb.CopyFrom(held_pbs[name])
                 continue
+            changed.add(name)
             option = create_option(option.defn)
             option.attach(pb)
-            option.convert_value(lambda ref: reference(ref) if isinstance(ref, str) else ref)
+            option.convert_value(lambda ref: columns.reference(ref) if isinstance(ref, str) else ref)
+
+        if not any(_has_levels(self._options[name].defn) for name in changed):
+            return
+
+        # the levels held and the labels sent, in the same order
+        levels = [ ]
+        labels = [ ]
+        self.convert_levels(lambda level, variable, defn: levels.append((level, variable)), _copy(held), only=changed)
+        self.convert_levels(lambda label, variable, defn: labels.append(label), _copy(sent), only=changed)
+        reader = LevelReader(columns)
+        for (level, variable), label in zip(levels, labels):
+            reader.gave(level, variable, label)
+        self.convert_levels(lambda label, variable, defn: reader.read(label, variable), echo, only=changed)
 
     def own_pb(self):
         # the options, less those of addons
