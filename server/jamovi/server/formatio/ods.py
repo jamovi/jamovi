@@ -26,6 +26,7 @@ def read(data, path, prog_cb, *, settings, **kwargs):
 def write(data: DataSetModel, path, prog_cb):
 
     spreadsheet = newdoc(doctype = "ods", filename = path)
+    spreadsheet.backup = False
 
     def should_exclude(column):
         return column.is_virtual or (column.is_filter and column.active)

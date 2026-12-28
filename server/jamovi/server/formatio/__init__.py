@@ -6,6 +6,7 @@ import re
 import importlib
 
 from collections import OrderedDict
+from secrets import token_hex
 
 from .exceptions import FileReadError
 from .exceptions import FileWriteError
@@ -119,8 +120,8 @@ def _import(data, path, prog_cb, settings, ext):
 def write(project, path, prog_cb, content=None):
     """Write a project to a file. Single-table formats write the first
     data set."""
+    temp_path = _make_temp_beside(path)
     try:
-        temp_path = path + '.tmp'
         ext = os.path.splitext(path)[1].lower()[1:]
         if ext == 'omv' or ext == 'omt':
             omv.write(project, temp_path, prog_cb, content, is_template=(ext == 'omt'))
@@ -135,6 +136,14 @@ def write(project, path, prog_cb, content=None):
         except Exception:
             pass
         raise e
+
+
+def _make_temp_beside(path):
+    """Make an empty file in the same directory, for a file to be written to
+    before it's put in place"""
+    temp_path = os.path.join(os.path.dirname(path), f'jmv{ token_hex(6) }.tmp')
+    os.close(os.open(temp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    return temp_path
 
 
 def is_supported(path):
