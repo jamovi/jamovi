@@ -48,6 +48,18 @@ def MEAN(index, arg0: float, *args: float, ignore_missing: int = 0, min_valid: i
 
 
 @row_wise
+def MED(index, arg0: float, *args: float, ignore_missing: int = 0, min_valid: int = 0):
+    values = [ arg0 ]
+    values.extend(args)
+    if min_valid > 0 or ignore_missing != 0:
+        values = list(filter(lambda x: not is_missing(x), values))
+    if len(values) < min_valid:
+        return NaN
+    else:
+        return stats.median(values)
+
+
+@row_wise
 def MIN(index, arg0: float, *args: float):
     values = [ arg0 ]
     values.extend(args)
