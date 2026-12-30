@@ -182,23 +182,30 @@ void Engine::messageLoop()
     }
 }
 
-void Engine::monitorStdinLoop()
-{
-    string temp;
-    while (true)
-    {
-        getline(cin, temp);
-        if (cin.eof())
-            break;
-    }
-    terminate();
-}
-
 #ifndef _WIN32
+#include <cerrno>
 #include <chrono>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
+
+void Engine::monitorStdinLoop()
+{
+#ifndef _WIN32
+    // this uses read(), rather than cin, because under macOS cin holds the
+    // lock on stdin while it's waiting. R's Sys.sleep() calls fileno(stdin),
+    // which waits for that same lock, and so would never return
+    char buffer[256];
+    ssize_t n;
+
+    do
+        n = read(STDIN_FILENO, buffer, sizeof(buffer));
+    while (n > 0 || (n < 0 && errno == EINTR));
+
+    terminate();
+#endif
+}
 
 void Engine::heartbeat(const std::string &path)
 {
