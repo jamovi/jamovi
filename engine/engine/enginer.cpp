@@ -22,6 +22,18 @@
 #include "jamovi.pb.h"
 
 #ifdef _WIN32
+#include <Rembedded.h>  // UserBreak
+#else
+#include <R_ext/eventloop.h>  // R_wait_usec
+#endif
+
+// from R_ext/GraphicsDevice.h
+extern "C" {
+    LibExtern Rboolean R_interrupts_suspended;
+    LibExtern int R_interrupts_pending;
+}
+
+#ifdef _WIN32
     const char *PATH_SEP = "\\";
     const char PATH_DELIM[] = ";";
 #else
@@ -33,6 +45,24 @@ using namespace std;
 using namespace jamovi::coms;
 
 RInside *EngineR::_rInside = NULL;
+
+// suspends R's interrupts for as long as it exists. they're only allowed while
+// the analysis itself is running (see Analysis$run() in jmvcore), so that
+// things like saving the state are never interrupted
+class SuspendInterrupts
+{
+public:
+    SuspendInterrupts() : _previous(R_interrupts_suspended)
+    {
+        R_interrupts_suspended = static_cast<Rboolean>(1);
+    }
+    ~SuspendInterrupts()
+    {
+        R_interrupts_suspended = _previous;
+    }
+private:
+    Rboolean _previous;
+};
 
 static bool isSafeIdentifier(const std::string &s)
 {
@@ -90,6 +120,8 @@ Rcpp::Environment EngineR::create(const AnalysisRequest &analysis)
 
 void EngineR::run(AnalysisRequest &analysis)
 {
+    SuspendInterrupts suspend;
+
     _current = analysis; // assigned so callbacks can access it
 
     if (_rInside == NULL)
@@ -252,7 +284,10 @@ void EngineR::run(AnalysisRequest &analysis)
 
         sendResults(ana, IN_PROGRESS);
         Rcpp::as<Rcpp::Function>(ana[".createImages"])(Rcpp::Named("noThrow", true));
-        sendResults(ana, COMPLETE);
+        // if interrupted, there's no point sending the results. but we still
+        // save, so the next request needn't repeat what's already been done
+        if ( ! _checkForAbort())
+            sendResults(ana, COMPLETE);
         Rcpp::as<Rcpp::Function>(ana[".save"])();
     }
 
@@ -334,6 +369,19 @@ void EngineR::setLibPaths(const std::string &moduleName)
 
     Rcpp::Function setLibPathsInR = _rInside->parseEvalNT("base::.libPaths");
     setLibPathsInR(paths);
+}
+
+void EngineR::setInterrupted(bool interrupted)
+{
+    // this is called from other threads, so can't call into R. it does what
+    // ctrl+c does, and R acts on it when it next checks for interrupts
+#ifdef _WIN32
+    UserBreak = interrupted;
+    if ( ! interrupted)
+        R_interrupts_pending = 0;
+#else
+    R_interrupts_pending = interrupted;
+#endif
 }
 
 SEXP EngineR::checkpoint(SEXP results)
@@ -457,6 +505,12 @@ void EngineR::initR()
 #endif
 
     _rInside = new RInside();
+
+#ifndef _WIN32
+    // have Sys.sleep(), etc. check for interrupts every 100ms, rather than
+    // only once they're finished. (under windows they always do)
+    R_wait_usec = 100000;
+#endif
 
     // fixes some unicode handling issues
 #ifdef _WIN32

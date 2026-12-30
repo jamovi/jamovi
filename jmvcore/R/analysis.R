@@ -128,6 +128,14 @@ Analysis <- R6::R6Class('Analysis',
                 stop(jmvcore::createError('restarting', 'restart'))
             }
         },
+        .interruptible=function(expr, interrupted) {
+            # the engine suspends interrupts, except for in here. it interrupts
+            # the analysis when there's a new request
+            if (is.null(private$.checkpointCB))
+                return(expr)
+
+            tryCatch(allowInterrupts(expr), interrupt=function(e) interrupted())
+        },
         .sourcifyOption=function(option) {
 
             if (option$name == 'data')
@@ -559,7 +567,7 @@ Analysis <- R6::R6Class('Analysis',
             if (noThrow)
                 try <- tryStack
 
-            result <- try({
+            result <- private$.interruptible(try({
                 if (private$.needsRun)
                     result <- private$.run()
                 private$.lastSnapshot <- NULL
@@ -570,7 +578,7 @@ Analysis <- R6::R6Class('Analysis',
                     private$.tryAddon(addon, function() addon$.__enclos_env__$private$.run(), track=TRUE)
                 }
                 private$.lastSnapshot <- NULL
-            }, silent=TRUE)
+            }, silent=TRUE), interrupted=function() private$.status <- 'restarting')
 
             if ( ! private$.dataProvided) {
                 private$.data <- NULL
@@ -714,7 +722,10 @@ Analysis <- R6::R6Class('Analysis',
             suppressWarnings(suppressMessages(result$draw()))
         },
         .createImages=function(noThrow=FALSE, ...) {
-            private$.results$.createImages(ppi=self$options$ppi, noThrow=noThrow, ...)
+            # if interrupted, the images not yet created are left unfilled
+            private$.interruptible(
+                private$.results$.createImages(ppi=self$options$ppi, noThrow=noThrow, ...),
+                interrupted=function() FALSE)
         },
         .createImage=function(funName, image, ppi=72, noThrow=FALSE, ...) {
 

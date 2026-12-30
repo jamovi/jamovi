@@ -26,6 +26,8 @@ using namespace jamovi::coms;
 Engine::Engine()
 {
     _exiting = false;
+    _interruptible = false;
+    _runCount = 0;
     _headless = false;
 
     char *headless = std::getenv("JAMOVI_ENGINE_HEADLESS");
@@ -71,6 +73,9 @@ void Engine::start()
     // start the message loop thread
     thread t(&Engine::messageLoop, this);
 
+    // start the thread which interrupts analyses
+    thread w(&Engine::interruptLoop, this);
+
 #ifndef _WIN32
     // this monitors the stdin, and ends the process when the stdin closes
     // i.e. when the server ends. this is just one of several mechanisms we
@@ -114,11 +119,16 @@ void Engine::start()
 
         lock.unlock();
 
+        // if a new request arrives, it interrupts this one
+        setInterruptible(true);
         _R->run(_runningRequest);
+        setInterruptible(false);
+
         _runningRequest.Clear();
     }
 
     t.join();
+    w.join();
 }
 
 void Engine::periodicChecks()
@@ -140,6 +150,43 @@ bool Engine::isNewAnalysisWaiting()
     // called from the main loop
     lock_guard<mutex> lock(_mutex);
     return _waitingRequest.analysisid() != 0;
+}
+
+void Engine::setInterruptible(bool interruptible)
+{
+    // called from the main loop
+    lock_guard<mutex> lock(_mutex);
+    _interruptible = interruptible;
+    if (interruptible)
+        _runCount++;
+    else
+        _R->setInterrupted(false);
+    _interruptCondition.notify_all();
+}
+
+void Engine::interruptLoop()
+{
+    // runs in its own thread, and interrupts the running analysis when a new
+    // request is waiting. packages occasionally swallow an interrupt, and carry
+    // on. so we repeat it until the analysis stops, but leave time between
+    // for on.exit()s, etc. to clean up
+    unique_lock<mutex> lock(_mutex);
+
+    while (true)
+    {
+        if (_interruptible && _waitingRequest.analysisid() != 0)
+        {
+            _R->setInterrupted(true);
+            int run = _runCount;
+            _interruptCondition.wait_for(lock, chrono::seconds(1), [this, run] {
+                return ! _interruptible || _runCount != run;
+            });
+        }
+        else
+        {
+            _interruptCondition.wait(lock);
+        }
+    }
 }
 
 void Engine::resultsReceived(const string &results, bool complete)
@@ -178,6 +225,7 @@ void Engine::messageLoop()
             lock_guard<mutex> lock(_mutex);
             _condition.notify_all();
             _waitingRequest.CopyFrom(request);
+            _interruptCondition.notify_all();
         }
     }
 }

@@ -26,6 +26,7 @@ public:
     void run(jamovi::coms::AnalysisRequest &analysis);
     void setPath(const std::string &path);
     void setCheckForAbortCB(std::function<bool()> check);
+    void setInterrupted(bool interrupted);
 
     boost::signals2::signal<void (const std::string &, bool complete)> resultsReceived;
 

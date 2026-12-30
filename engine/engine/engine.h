@@ -27,10 +27,12 @@ private:
     void messageLoop();
     void monitorStdinLoop();
     void heartbeat(const std::string &path);
+    void interruptLoop();
     void resultsReceived(const std::string &results, bool complete);
     void periodicChecks();
     void terminate();
     bool isNewAnalysisWaiting();
+    void setInterruptible(bool interruptible);
 
     Coms *_coms;
     EngineR *_R;
@@ -38,6 +40,8 @@ private:
     std::string _connPath;
     std::string _path;
     bool _exiting;
+    bool _interruptible;
+    int _runCount;
     bool _headless;
     std::string _heartbeatPath;
 
@@ -47,6 +51,7 @@ private:
 
     std::mutex _mutex;
     std::condition_variable _condition;
+    std::condition_variable _interruptCondition;
 };
 
 #endif // ENGINE_H
