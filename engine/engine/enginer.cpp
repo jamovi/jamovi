@@ -242,7 +242,7 @@ void EngineR::run(AnalysisRequest &analysis)
     else
     {
         Rcpp::Function run = ana["run"];
-        bool shouldSend = run(Rcpp::Named("noThrow", true));
+        bool shouldSend = Rcpp::as<bool>(run(Rcpp::Named("noThrow", true)));
         // shouldn't send if aborted by callback (for example)
         if ( ! shouldSend)
         {
