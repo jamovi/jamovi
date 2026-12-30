@@ -592,6 +592,52 @@ void EngineR::initR()
     // preload jmvcore for formula validation
     _rInside->parseEvalQNT("suppressPackageStartupMessages(requireNamespace('jmvcore'))");
 
+    // don't let analyses be interrupted while R is loading something
+    //
+    // R isn't written to be interrupted part way through these. the package, or
+    // the object, is left empty, and R considers it loaded from then on. so an
+    // interrupt which arrives during one waits until it's finished
+    _rInside->parseEvalQNT(""
+        "local({\n"
+        "    # base is loaded as it's used too, so this has to be used once before\n"
+        "    # lazyLoadDBfetch() can depend on it\n"
+        "    base::suspendInterrupts(NULL)\n"
+        "\n"
+        "    for (name in c('loadNamespace', 'attachNamespace', 'lazyLoadDBfetch')) {\n"
+        "        # the original keeps its name, because it appears in errors\n"
+        "        env <- base::new.env(parent = base::baseenv())\n"
+        "        base::assign(name, base::get(name, envir = base::baseenv()), envir = env)\n"
+        "        code <- base::paste0('function(...) suspendInterrupts(', name, '(...))')\n"
+        "        guarded <- base::eval(base::str2lang(code), env)\n"
+        "\n"
+        "        base::unlockBinding(name, base::baseenv())\n"
+        "        base::assign(name, guarded, envir = base::baseenv())\n"
+        "        base::lockBinding(name, base::baseenv())\n"
+        "    }\n"
+        "})\n"
+    );
+
+    // an interrupt can still arrive just before R stores an object it's loaded.
+    // R loads it again the next time it's used, but gives a warning first, and
+    // if anything catches that, the object can't be used from then on. so don't
+    // signal that warning. (R calls this function to signal its own warnings)
+    _rInside->parseEvalQNT(""
+        "local({\n"
+        "    name <- '.signalSimpleWarning'\n"
+        "    text <- 'restarting interrupted promise evaluation'\n"
+        "\n"
+        "    env <- base::new.env(parent = base::baseenv())\n"
+        "    base::assign(name, base::get(name, envir = base::baseenv()), envir = env)\n"
+        "    base::assign('ignored', base::c(text, base::gettext(text, domain = 'R')), envir = env)\n"
+        "    code <- 'function(msg, call) if ( ! (msg %in% ignored)) .signalSimpleWarning(msg, call)'\n"
+        "    filtered <- base::eval(base::str2lang(code), env)\n"
+        "\n"
+        "    base::unlockBinding(name, base::baseenv())\n"
+        "    base::assign(name, filtered, envir = base::baseenv())\n"
+        "    base::lockBinding(name, base::baseenv())\n"
+        "})\n"
+    );
+
     // validate formulas for security
     //
     // these methods are where strings and calls become formulas. replacing them

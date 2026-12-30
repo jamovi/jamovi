@@ -118,8 +118,12 @@ Analysis <- R6::R6Class('Analysis',
                 return()
 
             results <- NULL
-            if (flush)
-                results <- RProtoBuf_serialize(self$asProtoBuf(includeState=FALSE), NULL)
+            if (flush) {
+                # if RProtoBuf's interrupted while it's looking up a message,
+                # it doesn't find any from then on
+                results <- suspendInterrupts(
+                    RProtoBuf_serialize(self$asProtoBuf(includeState=FALSE), NULL))
+            }
 
             cmd <- private$.checkpointCB(results)
 
@@ -289,7 +293,8 @@ Analysis <- R6::R6Class('Analysis',
                         list(column$title, column$superTitle, column$visible))
                     sig <- list(element$title, element$visible, headers, rows, cells, notes)
                 } else {
-                    sig <- RProtoBuf_serialize(element$asProtoBuf(includeState=FALSE), NULL)
+                    sig <- suspendInterrupts(
+                        RProtoBuf_serialize(element$asProtoBuf(includeState=FALSE), NULL))
                 }
                 snapshot[[element$path]] <<- list(
                     element=element,
