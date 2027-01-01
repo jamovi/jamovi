@@ -292,6 +292,12 @@ class Engine:
         self._notify_process_ended()
         log.debug('Abandoned the engine process')
 
+    @property
+    def is_busy(self):
+        """whether the engine's yet to reply to the last request it was sent. it
+        can still be working on it, even when it's no longer wanted"""
+        return self._unanswered
+
     async def run(self, request, results_stream):
 
         if request.arbitraryCode and not self._allow_arbitrary_code:

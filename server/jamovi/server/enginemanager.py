@@ -31,6 +31,7 @@ class EngineManager:
 
         self._requests = [ None ] * queue.qsize
         self._engines = [ None ] * queue.qsize
+        self._latest = [ None ] * queue.qsize  # the analysis each was last sent
         self._next_conn_index = 0
 
         self._message_id = 1
@@ -89,18 +90,8 @@ class EngineManager:
     async def _run_analysis(self, analysis):
         request, stream = analysis
 
-        for index, value in enumerate(self._requests):
-            if value is not None:
-                ex_request, ex_stream = value
-                if (request.instanceId == ex_request.instanceId
-                        and request.analysisId == ex_request.analysisId):
-                    break
-        else:
-            for index, value in enumerate(self._requests):
-                if value is None:
-                    break
-            else:
-                raise QueueFull
+        index = self._choose_engine(request)
+        self._latest[index] = (request.instanceId, request.analysisId)
 
         try:
             log.debug('%s %s on %s', 'running', req_str(request), index)
@@ -115,6 +106,27 @@ class EngineManager:
         finally:
             if self._requests[index] == (request, stream):
                 self._requests[index] = None
+
+    def _choose_engine(self, request):
+        """the index of the engine to send the request to"""
+
+        key = (request.instanceId, request.analysisId)
+        indices = range(len(self._engines))
+
+        # when an analysis changes, the engine that was running it can be free
+        # by now, but still be working on it. only another request interrupts
+        # it, so that's where this one goes
+        for index in indices:
+            if self._latest[index] == key and (
+                    self._requests[index] is not None or self._engines[index].is_busy):
+                return index
+
+        free = [ index for index in indices if self._requests[index] is None ]
+        if not free:
+            raise QueueFull
+
+        # and others are kept away from it, if there's a choice
+        return min(free, key=lambda index: self._engines[index].is_busy)
 
     async def start(self):
         await wait(map(lambda e: create_task(e.start()), self._engines), return_when=FIRST_EXCEPTION)
