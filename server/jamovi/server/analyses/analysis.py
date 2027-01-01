@@ -315,6 +315,7 @@ class Analysis:
 
     def copy_from(self, analysis):
         self.revision = analysis.revision
+        self.enabled = analysis.enabled
         self._status = analysis.status
         results = deepcopy(analysis.results)
 
