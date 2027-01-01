@@ -1,4 +1,16 @@
 
+# the functions available to data-bindings, i.e. (a && b), (length(vars) > 0),
+# in addition to levels(), which comes from the options. these are kept to
+# simple functions of the options' values
+bindingFunctions <- function() {
+    names <- c(
+        '(', '!', '&&', '||', '&', '|',
+        '==', '!=', '<', '<=', '>', '>=', '%in%', '*',
+        '[', '[[', 'c', 'length', 'is.null',
+        'min', 'unique', 'as.numeric', 'strsplit')
+    list2env(mget(names, envir=baseenv()), parent=emptyenv())
+}
+
 #' The jmv Options classes
 #' @export
 Options <- R6::R6Class(
@@ -54,7 +66,7 @@ Options <- R6::R6Class(
 
             private$.analysis <- NULL
             private$.options <- list()
-            private$.env <- new.env()
+            private$.env <- new.env(parent=bindingFunctions())
             private$.pb <- NULL
             private$.translator <- NULL
 
@@ -212,7 +224,7 @@ Options <- R6::R6Class(
         .eval=function(text) {
 
             transformed <- gsub('\\$', '.', text)
-            value <- try(eval(parse(text=transformed), envir=private$.env), silent=TRUE)
+            value <- try(eval(parse(text=transformed, keep.source=FALSE), envir=private$.env), silent=TRUE)
 
             if (inherits(value, "try-error")) {
                 reason <- extractErrorMessage(value)
