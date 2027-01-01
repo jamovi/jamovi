@@ -20,6 +20,7 @@ declare global {
 
 import { Future } from './utils/common';
 import { clipboardFlavours, IClipboardData } from './formatio/clipboard';
+import { url as usableUrl } from '../common/htmlelementcreator';
 
 import { EventEmitter } from 'eventemitter3';
 
@@ -358,8 +359,10 @@ export const showSaveDialog = etron.showSaveDialog || (async function(options: I
     return await dialogProvider.showDialog('export', options);
 });
 
-export const openUrl = etron.openUrl || ((url) => {
-    window.open(url, '_blank');
+export const openUrl = etron.openUrl || ((url: string) => {
+    url = usableUrl(url);
+    if (url)
+        window.open(url, '_blank');
 });
 
 // hands a file the server is serving (i.e. an analysis 'openExternal'
