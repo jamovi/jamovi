@@ -117,7 +117,12 @@ Options <- R6::R6Class(
 
             private$.translator$translate(text, n)
         },
-        eval=function(value, ...) {
+        eval=function(value, ..., .isText=TRUE) {
+
+            # titles, descriptions, etc. are evaluated too, and can be text in
+            # brackets, i.e. (18-25), or (!). so where a value could be text, it's
+            # only a data-binding if it begins with a name. where it couldn't be,
+            # i.e. visible, anything in brackets is, i.e. (!a), or ((a || b) && c)
 
             if (inherits(value, 'character')) {
 
@@ -134,7 +139,10 @@ Options <- R6::R6Class(
                 for (name in names(vars))
                     private$.env[[name]] <- vars[[name]]
 
-                match <- regexpr('^\\([\\$A-Za-z].*\\)$', value)
+                if (.isText)
+                    match <- regexpr('^\\([\\$A-Za-z].*\\)$', value)
+                else
+                    match <- regexpr('^\\(.*\\)$', value)
 
                 if (match != -1) {  # data-binding
 

@@ -78,7 +78,7 @@ Column <- R6::R6Class("Column",
                 else if (identical(private$.visibleExpr, 'FALSE'))
                     return(FALSE)
 
-                v <- private$.options$eval(private$.visibleExpr)
+                v <- private$.options$eval(private$.visibleExpr, .isText=FALSE)
                 if (is.logical(v))
                     return(v)
                 else

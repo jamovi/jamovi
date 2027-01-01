@@ -140,7 +140,7 @@ ResultsElement <- R6::R6Class("ResultsElement",
                 private$.visibleValue <- FALSE
             }
             else {
-                vis <- private$.options$eval(private$.visibleExpr, .key=private$.key, .name=private$.name, .index=private$.index)
+                vis <- private$.options$eval(private$.visibleExpr, .key=private$.key, .name=private$.name, .index=private$.index, .isText=FALSE)
                 if (is.logical(vis))
                     private$.visibleValue = vis
                 else
