@@ -236,8 +236,12 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
             this._modules.purgeCache(moduleName);
 
             for (let analysis of this._analyses) {
-                if (analysis.ns === moduleName)
+                if (analysis.ns === moduleName) {
+                    // (for if it's installed again, see _reloadAnalysis())
+                    if (analysis.isReady && ! analysis.missingModule)
+                        analysis.values = analysis.options.getValues();
                     analysis.reload();
+                }
             }
 
             this.trigger('moduleUninstalled', { name: moduleName });
@@ -249,7 +253,7 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
 
             for (let analysis of this._analyses) {
                 if (analysis.ns === moduleName)
-                    analysis.reload();
+                    this._reloadAnalysis(analysis);
             }
 
             this.trigger('moduleInstalled', { name: moduleName });
@@ -993,6 +997,29 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
         return coms.send(request);
     }
 
+    _enableOpened(analysis: Analysis) {
+        if (analysis.arbitraryCode)
+            this.set('arbitraryCodePresent', true);
+        else if ( ! analysis.missingModule)
+            analysis.enabled = true;
+    }
+
+    async _reloadAnalysis(analysis: Analysis) {
+        const wasMissing = analysis.missingModule;
+        const values = wasMissing ? { ...analysis.values, ...analysis.options.getValues() } : null;
+
+        analysis.reload();
+
+        if (wasMissing) {
+            // it's as if it had just been opened
+            analysis.setup(values);
+            await analysis.ready;
+            if (analysis.arbitraryCode && ! analysis.enabled)
+                this.set('arbitraryCodePresent', false); // so the user's asked again
+            this._enableOpened(analysis);
+        }
+    }
+
     trustArbitraryCode() {
         for (let analysis of this.analyses()) {
             if (analysis.arbitraryCode && ! analysis.enabled)
@@ -1100,12 +1127,8 @@ export class Instance extends EventMap<IInstanceModel> implements IBackstageSupp
 
             await Promise.all(allAnalysesReady);
 
-            for (let analysis of this._analyses) {
-                if (analysis.arbitraryCode)
-                    this.set('arbitraryCodePresent', true);
-                else
-                    analysis.enabled = true;
-            }
+            for (let analysis of this._analyses)
+                this._enableOpened(analysis);
         }
 
         return response;

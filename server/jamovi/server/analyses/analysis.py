@@ -85,6 +85,8 @@ class Analysis:
             addons = [ ]
         self.addons = addons
         self.load_error = load_error
+        # the ids of the files (see OptionFile) that came with the analysis
+        self.files_available = frozenset()
         self.dependents = [ ]
         self.depends_on = 0
 
@@ -112,6 +114,8 @@ class Analysis:
 
     def set_options(self, options, changes, revision, enabled=None):
         self.revision = revision
+        if self.load_error:
+            enabled = False
         wasnt_but_now_is_enabled = (self.enabled is False) and enabled
         if enabled:
             self.enabled = True
@@ -325,6 +329,20 @@ class Analysis:
 
         self.set_results(results, silent=True)
         self.state_dropped = analysis.state_dropped
+        self.files_available = analysis.files_available
+
+    def redefine(self, remade):
+        """Takes up the options and addons of remade, this analysis
+        constructed again (see Analyses._load_again())"""
+        self.enabled = remade.enabled
+        self.options = remade.options
+        self.addons = remade.addons
+        self.arbitrary_code = remade.arbitrary_code
+        self.load_error = remade.load_error
+        if self.results is not None:
+            self.results.options.CopyFrom(self.options.as_pb())
+            self.results.enabled = self.enabled
+            self.results.arbitraryCode = self.arbitrary_code
 
     def add_dependent(self, child):
         self.dependents.append(child)

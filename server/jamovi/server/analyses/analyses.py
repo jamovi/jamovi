@@ -46,6 +46,28 @@ class Analyses:
             for id in ids:
                 self.recreate(id).rerun()
 
+        elif event['type'] == 'modulesChanged':
+            for analysis in self._analyses:
+                if analysis.load_error:
+                    self._load_again(analysis)
+
+    def _load_again(self, analysis):
+        """Gives an analysis whose module was missing its options and addons, if
+        the module's been installed since. It's as if it had just been opened"""
+        try:
+            if self._modules.get(analysis.ns).get(analysis.name) is None:
+                return
+        except KeyError:
+            return
+
+        remade = self._construct(analysis.id, analysis.name, analysis.ns, analysis.options.as_pb())
+        if remade.load_error:
+            return
+
+        remade.options.keep_file_ids(analysis.files_available)
+        remade.options.clear_actions()
+        analysis.redefine(remade)
+
     @property
     def project(self):
         return self._project
@@ -141,6 +163,7 @@ class Analyses:
 
         analysis = self._construct_from_pb(analysis_pb, status=Analysis.Status.COMPLETE)
         analysis.state_dropped = True
+        analysis.files_available = files
 
         # files is the set of file ids (see OptionFile) that came with the
         # analysis and are now in the session; anything else the options
