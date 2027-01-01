@@ -184,6 +184,11 @@ void Engine::interruptLoop()
 
     while (true)
     {
+        // the main loop checks for this too, but only between analyses. so
+        // without this, a long one would carry on after jamovi had closed
+        if (_interruptible && ! _headless && Host::isOrphan())
+            std::_Exit(0);  // R's busy, so there's no cleaning up
+
         if (_interruptible && _waitingRequest.analysisid() != 0)
         {
             _R->setInterrupted(true);
@@ -210,7 +215,7 @@ void Engine::interruptLoop()
         }
         else
         {
-            _interruptCondition.wait(lock);
+            _interruptCondition.wait_for(lock, chrono::seconds(1));
         }
     }
 }
