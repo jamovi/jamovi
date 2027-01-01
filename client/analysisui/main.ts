@@ -4,11 +4,6 @@
 
 import $ from 'jquery'; // for backwards compatibility
 
-import _Framesg from 'framesg';
-let Framesg = _Framesg;
-if ('default' in Framesg) // this import is handled differently between browserify and vite
-    Framesg = Framesg.default;
-
 import Options from './options';
 import OptionsView, { IOptionsViewModel } from './optionsview';
 import ui from './layoutdef';
@@ -20,6 +15,7 @@ import View, { utils } from './actions';
 import LayoutActionManager from './layoutactionmanager';
 import { applyMagicEvents as ApplyMagicEvents } from './applymagicevents';
 import interactionManager from '../common/interactionmanager';
+import FrameComms from '../common/framecomms';
 import { h, rich }  from '../common/htmlelementcreator';
 
 import I18ns, { I18n, I18nData } from "../common/i18n";
@@ -75,7 +71,7 @@ const frameCommsApi = {
     }
 };
 
-let parentFrame = new Framesg(window.parent, window.name, frameCommsApi);
+let parentFrame = new FrameComms(window.parent, window.name, frameCommsApi);
 
 let requestData = function(requestType: 'columns' | 'column', requestData, getRemote?: boolean) {
     let data = { requestType: requestType, requestData: requestData };

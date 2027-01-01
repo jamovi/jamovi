@@ -21,7 +21,6 @@
     "dompurify": "^3.5.2",
     "element-resize-detector": "^1.2.4",
     "eventemitter3": "^5.0.4",
-    "framesg": "^0.1.3",
     "highlight.js": "^10.1.2",
     "jed": "1.1.1",
     "jquery": "^4.0.0",

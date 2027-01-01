@@ -1,11 +1,5 @@
 'use strict';
 
-import _Framesg from 'framesg';
-let Framesg = _Framesg;
-if ('default' in Framesg) // this import is handled differently between browserify and vite
-    Framesg = Framesg.default;
-
-
 import host from './host';
 import I18ns, { I18nData } from '../common/i18n';
 import Notify from './notification';
@@ -13,6 +7,7 @@ import { CancelledError, UserFacingError } from './errors';
 
 import interactionManager from '../common/interactionmanager';
 import { h } from '../common/htmlelementcreator';
+import FrameComms from '../common/framecomms';
 import { EventEmitter } from 'tsee';
 import DataSetViewModel from './dataset';
 import { Analysis } from './analyses';
@@ -42,7 +37,7 @@ class AnalysisResources extends EventEmitter {
     def: string | { error: string, data: any };
     i18nDef: I18nData;
     options: { [name: string]: string };
-    frameComms: typeof Framesg;
+    frameComms: FrameComms;
     frameCommsApi: IFrameCommsApi;
     notifyDocumentReady: () => void;
     notifyAborted: (reason?: any) => void;
@@ -173,7 +168,7 @@ class AnalysisResources extends EventEmitter {
             }
         };
 
-        this.frameComms = new Framesg(this.frame.contentWindow, this.key, this.frameCommsApi);
+        this.frameComms = new FrameComms(this.frame.contentWindow, this.key, { ...this.frameCommsApi });
 
         
         this.notifyDocumentReady = null;
@@ -233,9 +228,7 @@ class AnalysisResources extends EventEmitter {
     destroy() {
         this.abortUploads();
         this.frame.remove();
-        //this.frameComms.disconnect(); //This function doesn't yet exist which is a problem and a slight memory leak, i have submitted an issue to the project.
-        //Temp work around, kind of.
-        this.frameComms.receiveNamespace = "deleted"; //this will result in the internal message function exiting without executing any potentially problematic commands. However, the event handler is still attached and this is a problem.
+        this.frameComms.disconnect();
     }
 
     setDataModel(dataSetModel: DataSetViewModel) {
