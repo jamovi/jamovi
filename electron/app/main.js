@@ -297,6 +297,8 @@ const convertToPDF = function(path) {
         show: false,
         webPreferences: {
             contextIsolation: true,
+            sandbox: true,
+            javascript: false,
         }
     });
     wind.webContents.loadURL('file://' + path);
