@@ -104,6 +104,27 @@ class _Handlers:
                 text=f'{{"status":"error","message":{json.dumps(_("Authentication failure"))}}}\n')
         return None
 
+    def _own_origin(self, handler):
+        """a handler for requests from our own pages, or from outside a browser"""
+        async def checked(request: web.Request) -> web.StreamResponse:
+            origin = request.headers.get('Origin')
+            if origin is not None:
+                hosts = [ request.host ]
+                if self._server._roots:
+                    hosts.append(self._server._roots[0].split('/')[0])
+                if urlparse(origin).netloc not in hosts:
+                    raise web.HTTPForbidden()
+            return await handler(request)
+        return checked
+
+    def _client_only(self, handler):
+        """as _own_origin(), and with the access key, where there is one"""
+        async def checked(request: web.Request) -> web.StreamResponse:
+            if self._auth_error(request) is not None:
+                raise web.HTTPUnauthorized()
+            return await handler(request)
+        return self._own_origin(checked)
+
     # -- simple ---------------------------------------------------------------
 
     async def version(self, _: web.Request) -> web.Response:
@@ -641,18 +662,19 @@ class _Handlers:
 
         router.add_get('/', self.entry)
         router.add_get('/config.js', self.config_js)
-        router.add_get('/open', self.open_get)
-        router.add_post('/open', self.open_post)
-        router.add_post('/settings', self.settings)
-        router.add_post('/end', self.end)
+        # (open answers a missing key itself)
+        router.add_get('/open', self._own_origin(self.open_get))
+        router.add_post('/open', self._own_origin(self.open_post))
+        router.add_post('/settings', self._client_only(self.settings))
+        router.add_post('/end', self._client_only(self.end))
         router.add_get('/version', self.version)
-        router.add_get(r'/{instance_id:[a-f0-9-]+}/open', self.open_get)
-        router.add_post(r'/{instance_id:[a-f0-9-]+}/open', self.open_post)
-        router.add_post(r'/{instance_id:[a-f0-9-]+}/save', self.save)
-        router.add_post(r'/{instance_id:[a-f0-9-]+}/upload', self.upload)
-        router.add_get(r'/{instance_id:[a-f0-9-]+}/coms', self.websocket)
-        router.add_get(r'/{path:[a-f0-9-]+/dl/.+}', self.download)
-        router.add_get(r'/{instance_id:[a-f0-9-]+}/temp/{filename:[^/]+}', self.download_temp)
+        router.add_get(r'/{instance_id:[a-f0-9-]+}/open', self._own_origin(self.open_get))
+        router.add_post(r'/{instance_id:[a-f0-9-]+}/open', self._own_origin(self.open_post))
+        router.add_post(r'/{instance_id:[a-f0-9-]+}/save', self._client_only(self.save))
+        router.add_post(r'/{instance_id:[a-f0-9-]+}/upload', self._client_only(self.upload))
+        router.add_get(r'/{instance_id:[a-f0-9-]+}/coms', self._client_only(self.websocket))
+        router.add_get(r'/{path:[a-f0-9-]+/dl/.+}', self._client_only(self.download))
+        router.add_get(r'/{instance_id:[a-f0-9-]+}/temp/{filename:[^/]+}', self._client_only(self.download_temp))
         router.add_get(r'/modules/{module_name:[0-9a-zA-Z]+}', self.module_descriptor)
         router.add_get(
             r'/modules/{module_name:[0-9a-zA-Z]+}/i18n/{code:.+}',
@@ -666,8 +688,8 @@ class _Handlers:
         router.add_get(
             r'/analyses/{module_name:[0-9a-zA-Z]+}/{analysis_name:[0-9a-zA-Z]+}',
             self.analysis_descriptor)
-        router.add_post('/utils/to-pdf', self.pdf)
-        router.add_get('/api/datasets', self.datasets)
+        router.add_post('/utils/to-pdf', self._client_only(self.pdf))
+        router.add_get('/api/datasets', self._own_origin(self.datasets))  # for jmvconnect
         router.add_get('/i18n/', self.i18n_manifest)
         router.add_get(r'/i18n/{path:.+}', make_static_dir_handler(self._i18n_path))
 
