@@ -6,8 +6,7 @@ bindingFunctions <- function() {
     names <- c(
         '(', '!', '&&', '||', '&', '|',
         '==', '!=', '<', '<=', '>', '>=', '%in%', '*',
-        '[', '[[', 'c', 'length', 'is.null',
-        'min', 'unique', 'as.numeric', 'strsplit')
+        '[', 'c', 'length', 'is.null')
     list2env(mget(names, envir=baseenv()), parent=emptyenv())
 }
 
