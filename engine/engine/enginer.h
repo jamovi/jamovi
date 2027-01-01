@@ -27,6 +27,7 @@ public:
     void setPath(const std::string &path);
     void setCheckForAbortCB(std::function<bool()> check);
     void setInterrupted(bool interrupted);
+    bool isInterruptible();
 
     boost::signals2::signal<void (const std::string &, bool complete)> resultsReceived;
 

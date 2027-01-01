@@ -93,6 +93,12 @@ class Engine:
 
         self._current_analysis = None
 
+        # whether the engine's still to reply to the last request it was sent
+        self._unanswered = False
+        # whether the engine has been sent a request before it had replied to
+        # the one before, and so has had an analysis interrupted
+        self._interrupted = False
+
         self._ioloop = get_event_loop()
 
         self._results_queue = Queue()
@@ -109,6 +115,8 @@ class Engine:
     async def _start(self):
 
         self._at_startup = True
+        self._unanswered = False
+        self._interrupted = False
         self._process_stopping = threading.Event()
         self._process_abandoned = threading.Event()
 
@@ -219,6 +227,8 @@ class Engine:
 
         log.debug('Stopping engine (2)')
 
+        self._running.clear()  # so it isn't sent anything more
+
         self._message_id += 1
 
         request = AnalysisRequest()
@@ -298,6 +308,97 @@ class Engine:
 
         await self._running.wait()
 
+        run_id = self._send(request)
+
+        results_received = create_task(self._results_queue.get())
+        engine_stopped = create_task(self._stopped.wait())
+
+        waiting_for = { results_stream }
+
+        timeout = None
+        if self._analysis_duration_limit is not None:
+            timeout = create_task(sleep(self._analysis_duration_limit))
+            waiting_for.add(timeout)
+
+        # if the engine stops, it mightn't be this analysis' doing. the engine
+        # ends itself if an earlier one carries on after it's interrupted, for
+        # example. so the request's sent once more, to the engine's replacement
+        try_again = run_id is None or self._interrupted
+
+        try:
+            complete = False
+
+            while not complete:
+                await wait(
+                    waiting_for | { results_received, engine_stopped },
+                    return_when=FIRST_COMPLETED)
+
+                if results_stream.done():
+                    break
+
+                elif results_received.done():
+
+                    results, complete = results_received.result()
+
+                    if (request.instanceId == results.instanceId
+                            and request.analysisId == results.analysisId
+                            and run_id == results.revision):
+
+                        results.revision = request.revision
+
+                        if complete:
+                            self._unanswered = False
+                            results_stream.set_result(results)
+                        else:
+                            results_stream.write(results)
+                    else:
+                        complete = False
+
+                    if not complete:
+                        results_received = create_task(self._results_queue.get())
+
+                elif timeout is not None and timeout.done():
+
+                    log.debug('%s %s', 'timedout', req_str(request))
+
+                    create_task(self.restart())
+                    results_stream.set_result(self._create_error_response(
+                        request,
+                        _('This analysis has exceeded the current time limits and has been terminated.')))
+                    break
+
+                elif engine_stopped.done() and try_again:
+
+                    log.debug('%s %s', 'trying again', req_str(request))
+
+                    try_again = False
+                    await self._running.wait()
+                    run_id = self._send(request)
+                    engine_stopped = create_task(self._stopped.wait())
+
+                elif engine_stopped.done():
+
+                    log.debug('%s %s', 'crashed', req_str(request))
+
+                    results_stream.set_result(self._create_error_response(
+                        request,
+                        _('This analysis has terminated, likely due to hitting a resource limit.')))
+                    break
+
+        except CancelledError:
+            raise
+        except Exception as e:
+            log.exception(e)
+        finally:
+            results_received.cancel()
+            engine_stopped.cancel()
+            if timeout is not None:
+                timeout.cancel()
+
+    def _send(self, request):
+        """sends the request to the engine, and returns the revision it's given
+        there, or None if it couldn't be sent"""
+
         request.restartEngines = False  # unset in case of malicious actor
 
         # the engine gives each reply the revision of its request, but when the
@@ -315,84 +416,23 @@ class Engine:
         message.payload = numbered.SerializeToString()
         message.payloadType = 'AnalysisRequest'
 
-        self._socket.send(message.SerializeToString())
+        try:
+            self._socket.send(message.SerializeToString())
+        except nanomsg.NanoMsgAPIError as e:
+            # the engine has just stopped, and _on_terminated() is about to
+            # be called
+            log.debug('%s %s', 'could not send', e)
+            return None
 
         # now we've sent a request, if the engine crashes, we'll
         # attribute it to the analysis
         self._at_startup = False
 
-        results_received = create_task(self._results_queue.get())
-        engine_stopped = create_task(self._stopped.wait())
+        if self._unanswered:
+            self._interrupted = True
+        self._unanswered = True
 
-        pending = { results_received, engine_stopped, results_stream }
-
-        timeout = None
-        if self._analysis_duration_limit is not None:
-            timeout = create_task(sleep(self._analysis_duration_limit))
-            pending.add(timeout)
-
-        try:
-            complete = False
-
-            while not complete:
-                done, pending = await wait(pending, return_when=FIRST_COMPLETED)
-
-                if results_received in done:
-
-                    results, complete = results_received.result()
-
-                    if (request.instanceId == results.instanceId
-                            and request.analysisId == results.analysisId
-                            and run_id == results.revision):
-
-                        results.revision = request.revision
-
-                        if complete:
-                            results_stream.set_result(results)
-                        else:
-                            results_stream.write(results)
-                    else:
-                        complete = False
-
-                    if not complete:
-                        results_received = create_task(self._results_queue.get())
-                        pending.add(results_received)
-
-                elif timeout in done:
-
-                    log.debug('%s %s', 'timedout', req_str(request))
-
-                    error = self._create_error_response(
-                        request,
-                        _('This analysis has exceeded the current time limits and has been terminated.'))
-                    await self.stop()
-                    results_stream.set_result(error)
-                    await self.restart()
-                    break
-
-                elif engine_stopped in done:
-
-                    log.debug('%s %s', 'crashed', req_str(request))
-
-                    error = self._create_error_response(
-                        request,
-                        _('This analysis has terminated, likely due to hitting a resource limit.'))
-                    results_stream.set_result(error)
-                    await self.restart()
-                    break
-
-                elif results_stream in done:
-                    break
-
-        except CancelledError:
-            raise
-        except Exception as e:
-            log.exception(e)
-        finally:
-            results_received.cancel()
-            engine_stopped.cancel()
-            if timeout is not None:
-                timeout.cancel()
+        return run_id
 
     async def restart(self):
         async with self._lifecycle:
@@ -460,29 +500,26 @@ class Engine:
         if abandoned_flag.is_set():
             return
         self._notify_process_ended()
+
+        if stopping_flag.is_set():
+            return  # intentional stop
+
         if self._current_analysis is None or self._current_analysis.done():
-            if not stopping_flag.is_set():
-                # spontaneous crash ... not caused by an analysis
-                log.error('Engine crash (spontaneous) with exit code {}\n'.format(return_code))
-                if self._at_startup:
-                    # if the engine crashes at start up, we're in trouble
-                    # this probably means the service isn't viable
-                    self._parent._notify_engine_event({
-                        'type': 'error',
-                        'message': 'Engine process terminated',
-                        'cause': 'Exit code: {}'.format(return_code),
-                    })
-                else:
-                    # crash while analysis not running
-                    # unusual, but recoverable -- perform a restart
-                    create_task(self.restart())
-            else:
-                # intentional stop
-                pass
-        else:
-            # termination while analysis running
-            # restarting is handled elsewhere
-            pass
+            # spontaneous crash ... not caused by an analysis
+            log.error('Engine crash (spontaneous) with exit code {}\n'.format(return_code))
+            if self._at_startup:
+                # if the engine crashes at start up, we're in trouble
+                # this probably means the service isn't viable
+                self._parent._notify_engine_event({
+                    'type': 'error',
+                    'message': 'Engine process terminated',
+                    'cause': 'Exit code: {}'.format(return_code),
+                })
+                return
+
+        # this isn't left to run(), because that's cancelled when there's another
+        # request, and the engine would be left stopped
+        create_task(self.restart())
 
     def _create_error_response(self, request, message):
         results = AnalysisResponse()

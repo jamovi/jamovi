@@ -23,6 +23,11 @@ using namespace std;
 using namespace boost;
 using namespace jamovi::coms;
 
+// how many seconds an analysis has to stop, once it's been interrupted. under
+// windows, R gives a program called with system() 5 seconds to finish, so it
+// needs to be longer than that
+static const int SECONDS_TO_STOP = 8;
+
 Engine::Engine()
 {
     _exiting = false;
@@ -170,7 +175,12 @@ void Engine::interruptLoop()
     // request is waiting. packages occasionally swallow an interrupt, and carry
     // on. so we repeat it until the analysis stops, but leave time between
     // for on.exit()s, etc. to clean up
+    //
+    // some calculations never check for interrupts. if it still hasn't stopped
+    // after a while, we end the process. the server starts another, and sends
+    // the request again
     unique_lock<mutex> lock(_mutex);
+    int secondsIgnored = 0;
 
     while (true)
     {
@@ -178,9 +188,25 @@ void Engine::interruptLoop()
         {
             _R->setInterrupted(true);
             int run = _runCount;
-            _interruptCondition.wait_for(lock, chrono::seconds(1), [this, run] {
+            bool stopped = _interruptCondition.wait_for(lock, chrono::seconds(1), [this, run] {
                 return ! _interruptible || _runCount != run;
             });
+
+            // while interrupts are suspended, it's not ignoring them. and it's
+            // no time to end the process, because it could be saving
+            if (stopped || ! _R->isInterruptible())
+                secondsIgnored = 0;
+            else
+                secondsIgnored++;
+
+            // when headless, it's not the server that's running us, and the
+            // request mightn't be sent again
+            if (secondsIgnored >= SECONDS_TO_STOP && ! _headless)
+            {
+                std::cerr << "Analysis could not be interrupted ... terminating\n";
+                std::cerr.flush();
+                std::_Exit(1);  // R's busy, so there's no cleaning up
+            }
         }
         else
         {

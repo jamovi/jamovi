@@ -384,6 +384,13 @@ void EngineR::setInterrupted(bool interrupted)
 #endif
 }
 
+bool EngineR::isInterruptible()
+{
+    // false while interrupts are suspended, i.e. while a package is loading, or
+    // the state's being saved
+    return ! R_interrupts_suspended;
+}
+
 SEXP EngineR::checkpoint(SEXP results)
 {
     bool abort = _checkForAbort();
