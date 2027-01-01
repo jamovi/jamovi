@@ -21,6 +21,7 @@ from .project import Project
 from . import formatio
 from .permissions import Permissions
 from .sessionfiles import SessionFiles
+from .webhandlers import path_within
 
 from .exceptions import FileExistsException
 from .exceptions import UserException
@@ -1089,8 +1090,8 @@ class Instance:
                 # prevent directory traversal attacks
                 if temp_dir is None:
                     raise PermissionError()
-                path = os.path.join(temp_dir, path)
-                if os.path.commonpath([temp_dir, path]) != temp_dir:
+                path = path_within(temp_dir, path)
+                if path is None:
                     raise PermissionError()
 
         log_title = title or os.path.splitext(os.path.basename(path))[0]
