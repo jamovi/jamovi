@@ -570,17 +570,13 @@ constructFormula <- function(dep=NULL, terms) {
     rhItems <- list()
     for (term in terms) {
         term <- sapply(term, function(component) {
-            if (make.names(component) != component)
-                component <- paste0('`', gsub('`', '\\`', component, fixed=TRUE), '`')
-            return(component)
+            composeTerm(component)
         })
         rhItems[[length(rhItems)+1]] <- paste0(term, collapse=":")
     }
     rhs <- paste0(rhItems, collapse=' + ')
     if ( ! is.null(dep)) {
-        if (make.names(dep) != dep)
-            dep <- paste0('`', gsub('`', '\\`', dep, fixed=TRUE), '`')
-        formulaStr <- paste(dep, '~', rhs)
+        formulaStr <- paste(composeTerm(dep), '~', rhs)
     } else {
         formulaStr <- rhs
     }
