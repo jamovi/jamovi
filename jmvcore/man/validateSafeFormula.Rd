@@ -8,7 +8,7 @@ Prevents code injection while allowing legitimate statistical formulas}
 validateSafeFormula(fmla, additional_allowed_functions = NULL)
 }
 \arguments{
-\item{fmla}{A formula object to validate.}
+\item{fmla}{A formula object, call, expression or string to validate.}
 
 \item{additional_allowed_functions}{Optional character vector of extra
 function names to permit for this validation call.}

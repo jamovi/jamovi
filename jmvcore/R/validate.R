@@ -2,7 +2,7 @@
 #' Secure formula validation using allowlist approach
 #' Prevents code injection while allowing legitimate statistical formulas
 #'
-#' @param fmla A formula object to validate.
+#' @param fmla A formula object, call, expression or string to validate.
 #' @param additional_allowed_functions Optional character vector of extra
 #'   function names to permit for this validation call.
 #'
@@ -20,8 +20,6 @@
 #' validateSafeFormula(y ~ I(system('whoami')))
 #' }
 validateSafeFormula <- function(fmla, additional_allowed_functions = NULL) {
-
-  formula_text <- paste(deparse(fmla, width.cutoff = 500), collapse = " ")
 
   # Allowlist of safe functions
   allowed_functions <- c(
@@ -59,6 +57,14 @@ validateSafeFormula <- function(fmla, additional_allowed_functions = NULL) {
     "item"
   )
 
+  # Operators, which are calls too. Assignment isn't among them
+  allowed_operators <- c(
+    "~", "+", "-", "*", "/", "^", ":", "|", "||", "&", "&&", "!", "(",
+    "==", "!=", "<", ">", "<=", ">=",
+    "%in%", "%%", "%/%", "%*%", "%o%",
+    "[", "[[", "$", "@", "::", ":::"
+  )
+
   if (!is.null(additional_allowed_functions)) {
     if (!is.character(additional_allowed_functions)) {
       stop("`additional_allowed_functions` must be a character vector.",
@@ -75,79 +81,66 @@ validateSafeFormula <- function(fmla, additional_allowed_functions = NULL) {
     allowed_functions <- unique(c(allowed_functions, additional_allowed_functions))
   }
 
-  # Block backtick-quoted function calls such as `base:::system`('ls').
-  # deparse() preserves backticks only for names containing characters outside
-  # [a-zA-Z0-9_.] (e.g. colons, hyphens, spaces).  Standard identifiers like
-  # `system` or `eval` are stripped to plain names, so those are caught by the
-  # allowlist check below.  The only realistic attack vector this guards against
-  # is namespace-spliced names like `base:::system` used as a single symbol.
-  if (grepl("`[^`]+`\\s*\\(", formula_text, perl = TRUE)) {
-    stop("Security violation: Backtick-quoted function calls are not permitted in formulas.",
-         call. = FALSE)
-  }
+  exprs <- if (is.character(fmla)) as.list(str2expression(fmla))
+           else if (is.expression(fmla)) as.list(fmla)
+           else list(fmla)
+  in_i <- rep(FALSE, length(exprs))
 
-  # Strip backtick-quoted variable names (e.g. `Marker Level (ng/ml)`) before
-  # scanning for function calls.  Their internal content can contain '(' which
-  # would otherwise be mis-identified as a function call by the regex below.
-  # Only variable-use backtick tokens remain at this point (calls were blocked
-  # above).
-  formula_text_stripped <- gsub("`[^`]+`", "", formula_text)
+  # Work through the parsed formula, rather than its text, so that names and
+  # strings are never mistaken for calls, or calls for anything else. This uses
+  # a stack, as long formulas are nested too deeply for recursion.
+  while (length(exprs) > 0) {
 
-  # Extract function calls
-  function_calls <- regmatches(formula_text_stripped,
-                               gregexpr("\\.?[a-zA-Z_][a-zA-Z0-9_.]*(?=\\s*\\()",
-                                       formula_text_stripped, perl = TRUE))[[1]]
+    n <- length(exprs)
+    expr <- exprs[[n]]
+    inside_i <- in_i[n]
+    exprs <- exprs[-n]
+    in_i <- in_i[-n]
 
-  # Validate each function call
-  for (func_call in function_calls) {
-    if (!func_call %in% allowed_functions) {
-      stop("Security violation: Unsafe function '", func_call,
+    if (inside_i && is.character(expr))
+      .stop_unsafe_i()
+
+    if (!is.call(expr))
+      next
+
+    func <- expr[[1]]
+
+    # pkg::name() is held to the same list as name()
+    if (is.call(func) && length(func) == 3 &&
+        (identical(func[[1]], quote(`::`)) || identical(func[[1]], quote(`:::`))))
+      func <- func[[3]]
+
+    if (!is.symbol(func) && !is.character(func))
+      stop("Security violation: Only named functions can be called in formulas.",
+           call. = FALSE)
+
+    func <- as.character(func)
+
+    if (func %in% allowed_operators) {
+      if (inside_i && func %in% c("$", "@", ":", "::", ":::"))
+        .stop_unsafe_i()
+    } else if (!func %in% allowed_functions) {
+      stop("Security violation: Unsafe function '", func,
            "'. Only mathematical and safe statistical functions allowed.",
            call. = FALSE)
     }
-  }
 
-  # Special validation for I() expressions
-  i_expressions <- regmatches(formula_text,
-                             gregexpr("I\\s*\\(([^)]+)\\)", formula_text))[[1]]
+    # empty arguments, as in x[, 1], have nothing to check
+    args <- as.list(expr)[-1]
+    args <- args[!vapply(args, identical, FALSE, quote(expr = ))]
 
-  for (i_expr in i_expressions) {
-    i_content <- gsub("^I\\s*\\((.+)\\)$", "\\1", i_expr)
-    .validate_i_expression(i_content)
+    exprs <- c(exprs, unname(args))
+    in_i <- c(in_i, rep(inside_i || func == "I", length(args)))
   }
 
   invisible(NULL)
 }
 
-#' Internal function to validate I() expression content
-#' Only allows mathematical operations and variable references
+#' I() is for arithmetic on variables, so takes no strings, slot, list or
+#' namespace access
 #' @noRd
-.validate_i_expression <- function(i_content) {
-
-  # Check for function calls - only allow basic math
-  if (grepl("[a-zA-Z_][a-zA-Z0-9_]*\\s*\\(", i_content)) {
-    func_names <- regmatches(i_content,
-                            gregexpr("\\.?[a-zA-Z_][a-zA-Z0-9_]*(?=\\s*\\()",
-                                    i_content, perl = TRUE))[[1]]
-
-    allowed_math_funcs <- c("log", "exp", "sqrt", "abs", "sin", "cos", "tan",
-                           "floor", "ceiling", "round", "trunc")
-
-    for (func in func_names) {
-      if (!func %in% allowed_math_funcs) {
-        stop("Security violation: Function '", func,
-             "' not allowed in I() expression", call. = FALSE)
-      }
-    }
-  }
-
-  # Block characters that indicate dangerous constructs in deparsed output:
-  # $ and @ (slot/list access), : (namespace access), ; (statement separator),
-  # quotes (string literals), and {} (code blocks).
-  if (grepl("[\\$@:;\"'{}]", i_content)) {
-    stop("Security violation: Unsafe characters in I() expression",
-         call. = FALSE)
-  }
+.stop_unsafe_i <- function() {
+  stop("Security violation: Unsafe characters in I() expression", call. = FALSE)
 }
 
 #' Convert and validate an object as a formula

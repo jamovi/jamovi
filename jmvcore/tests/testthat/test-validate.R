@@ -156,7 +156,7 @@ testthat::test_that('validateSafeFormula blocks dangerous I() expressions', {
 testthat::test_that('RED TEAM: Unicode and encoding bypass attempts', {
 
     # Unicode variations cause syntax errors before reaching function validation
-    testthat::expect_error(validateSafeFormula("y ~ systém('whoami')"), "Security violation.*Unsafe function 'm'")
+    testthat::expect_error(validateSafeFormula("y ~ systém('whoami')"), "Security violation.*Unsafe function 'systém'")
 
     # Parse-only invalid syntax cases are intentionally covered by as.formula().
 })
