@@ -945,6 +945,17 @@ OptionTerms <- R6::R6Class(
     )
 )
 
+isNumber <- function(value) {
+    length(value) == 1 && (is.numeric(value) || is.logical(value))
+}
+
+toNumberIfText <- function(value) {
+    pattern <- '^ *[-+]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][-+]?[0-9]+)? *$'
+    if (is.character(value) && length(value) == 1 && grepl(pattern, value))
+        value <- as.numeric(value)
+    value
+}
+
 #' @rdname Options
 #' @export
 OptionInteger <- R6::R6Class(
@@ -958,12 +969,20 @@ OptionInteger <- R6::R6Class(
             if ( ! checkValues)
                 return()
             value <- self$value
+            if ( ! isNumber(value))
+                reject('{title} must be a number', title=private$.title)
             if (value > private$.max || value < private$.min)
                 reject('{title} must be between {min} and {max} (is {value})', title=private$.title, min=private$.min, max=private$.max, value=value)
             else if ( ! value %% 1==0)
                 reject('{title} must be an integer value (is {value})', title=private$.title, value=value)
         }
-    ))
+    ),
+    active=list(
+        value=function(value) {
+            if (missing(value))
+                return(private$.value)
+            private$.value <- toNumberIfText(value)
+        }))
 
 #' @rdname Options
 #' @export
@@ -978,6 +997,8 @@ OptionNumber <- R6::R6Class(
             if ( ! checkValues)
                 return()
             value <- self$value
+            if ( ! isNumber(value))
+                reject('{title} must be a number', title=private$.title)
             if (value > private$.max || value < private$.min)
                 reject('{title} must be between {min} and {max} (is {value})', title=private$.title, min=private$.min, max=private$.max, value=value)
         }
@@ -986,7 +1007,13 @@ OptionNumber <- R6::R6Class(
         initialize=function(name, value=0, ...) {
             super$initialize(name, value, ...)
         }
-    ))
+    ),
+    active=list(
+        value=function(value) {
+            if (missing(value))
+                return(private$.value)
+            private$.value <- toNumberIfText(value)
+        }))
 
 #' @rdname Options
 #' @export
@@ -1200,6 +1227,8 @@ OptionGroup <- R6::R6Class(
             }
             for (name in names(value))
                 private$.elements[[name]]$value <- value[[name]]
+        }, elements=function() {
+            private$.elements
         }, vars=function() {
             vars <- list()
             for (element in private$.elements)
@@ -1345,7 +1374,27 @@ OptionArray <- R6::R6Class(
         .template=NA,
         .elements=NA,
         .isNull=TRUE,
-        .check=function(data, checkValues, checkVars, checkData) { },
+        .check=function(data, checkValues, checkVars, checkData) {
+            if ( ! checkValues)
+                return()
+            for (element in private$.elements)
+                private$.checkElement(element)
+        },
+        .checkElement=function(option) {
+
+            # only numbers and lists are checked. NULL is allowed, as it's how
+            # elements that haven't been filled in yet are represented
+
+            if (inherits(option, 'OptionGroup')) {
+                for (child in option$elements)
+                    private$.checkElement(child)
+            } else if (inherits(option, 'OptionArray')) {
+                option$check(checkValues=TRUE)
+            } else if (inherits(option, c('OptionNumber', 'OptionInteger', 'OptionList'))) {
+                if ( ! is.null(option$value))
+                    option$check(checkValues=TRUE)
+            }
+        },
         deep_clone=function(name, value) {
 
             if (name == '.elements') {
